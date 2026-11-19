@@ -1,7 +1,7 @@
 {
   "name": "@datosbolivia/datamesh-client",
-  "version": "0.3.0-dev.2",
-  "description": "DataMesh Sovereign Client SDK in TypeScript / WASM",
+  "version": "0.3.0",
+  "description": "DataMesh Sovereign Client SDK in TypeScript / WASM (OKF/ODKF v0.3)",
   "type": "module",
   "main": "dist/index.js",
   "module": "dist/index.js",
@@ -12,7 +12,8 @@
   ],
   "scripts": {
     "build": "tsc",
-    "prepack": "tsc"
+    "prepack": "tsc",
+    "test": "node --test tests/*.test.mjs"
   },
   "dependencies": {
     "hyparquet": "^1.31.2"

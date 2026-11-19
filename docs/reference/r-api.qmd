@@ -27,11 +27,16 @@ Busca dentro del catálogo y retorna las filas correspondientes en un `data.fram
 ---
 
 ### `datamesh_get(uri)` / `dm_get(...)`
-Obtiene los metadatos de un nodo de datos OKF v0.2.
+Obtiene los metadatos W3C YAML-LD de un nodo de datos OKF/ODKF v0.3 (sondea `/.well-known/okf.json` con respaldo `/.well-known/datamesh.json`).
 
 - **Parámetros**:
   - `uri`: Ruta o URL hacia el archivo `index.md`.
-- **Valor Retornado**: Lista con identificador y manifiesto estructurado.
+- **Valor Retornado**: Lista con identificador y manifiesto estructurado (incluyendo `_extras`).
+
+---
+
+### `dm_translate(content_or_path, to = "dcat", from = "auto")`
+Traduce biyectivamente manifiestos entre `okf`, `dcat`, `ckan`, `datapackage`, `stac` y `schema-org` preservando `_extras` (invoca C-ABI `DataMeshTranslateManifest` con fallback puro en R vía `jsonlite`).
 
 ---
 

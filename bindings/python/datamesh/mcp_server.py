@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 
 import datamesh as dm
 from datamesh.adapters.engine.sql_utils import read_expression
+from datamesh.domain.w3c import is_path_within_root
 from datamesh.net import is_forbidden_local_ref, validate_proxy_url
 from datamesh.usecases.resolve_dataproduct import _hydrate_external_cli_contract, strip_ojs_blocks
 
@@ -18,7 +19,7 @@ except ImportError:
     yaml = None
 
 SERVER_NAME = "datamesh-mcp-server"
-SERVER_VERSION = "0.3.0.dev2"
+SERVER_VERSION = "0.3.0"
 
 TOOLS = [
     {
@@ -72,7 +73,7 @@ TOOLS = [
     },
     {
         "name": "datamesh_get_dataproduct",
-        "description": "Resolves an OKF v0.2 Data Product manifest and synthesized Markdown contract table (columns, types, SKOS concepts, OpenAPI endpoints, OWL-CLI tools, and SQL triads) from a node URI, URL, or slug.",
+        "description": "Resolves an OKF v0.3 Data Product manifest and synthesized Markdown contract table (columns, types, SKOS concepts, OpenAPI endpoints, OWL-CLI tools, and SQL triads) from a node URI, URL, or slug.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -183,7 +184,7 @@ TOOLS = [
     },
     {
         "name": "datamesh_discover_endpoint",
-        "description": "Discovers catalog capabilities and authentication requirements via /.well-known/datamesh.json or active probing (CKAN and OKF/llms.txt).",
+        "description": "Discovers catalog capabilities and authentication requirements via /.well-known/okf.json (or legacy /.well-known/datamesh.json) and active probing (CKAN and OKF/llms.txt).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -270,6 +271,50 @@ TOOLS = [
                     "description": "Optional catalog URL or local bundle directory. If omitted, traverses the configured catalogs and local workspace bundles."
                 }
             }
+        }
+    },
+    {
+        "name": "okf_translate_manifest",
+        "description": "Bijectively translates a dataset manifest between OKF W3C JSON-LD + _extras and DCAT, CKAN, DataPackage, STAC, or Schema.org formats.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "content": {
+                    "type": "string",
+                    "description": "Raw UTF-8 manifest content in YAML, Markdown frontmatter, or JSON format."
+                },
+                "target_format": {
+                    "type": "string",
+                    "description": "Target format: okf, dcat, ckan, datapackage, stac, schema-org."
+                },
+                "source_format": {
+                    "type": "string",
+                    "description": "Optional source format or auto (default: auto)."
+                }
+            },
+            "required": ["content", "target_format"]
+        }
+    },
+    {
+        "name": "okf_execute_contract",
+        "description": "Executes a governed multimodal contract (okf-cli, owl-cli, openapi, http, sparql) associated with a sovereign dataset under W3C ODRL 2.2 / DPV policy.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "target": {
+                    "type": "string",
+                    "description": "Sovereign dataset triad (org:domain:slug) or http(s) bundle URL hosting the contract."
+                },
+                "contract_name": {
+                    "type": "string",
+                    "description": "Optional contract name; defaults to the first declared contract."
+                },
+                "params": {
+                    "type": "object",
+                    "description": "Optional key-value input parameters passed to the contract."
+                }
+            },
+            "required": ["target"]
         }
     }
 ]
@@ -451,7 +496,8 @@ def build_knowledge_graph_v2(catalog_url: Optional[str] = None) -> Dict[str, Any
 
         # Lineage edges
         lineage_spec = manifest.get("lineage") or {}
-        for src in lineage_spec.get("sources") or []:
+        sources_list = lineage_spec.get("sources") or manifest.get("sources") or []
+        for src in sources_list:
             src_id = src.get("id") if isinstance(src, dict) else str(src)
             if src_id:
                 _add_edge(ds_id, src_id, "DERIVED_FROM", label="derived_from")
@@ -466,7 +512,14 @@ def build_knowledge_graph_v2(catalog_url: Optional[str] = None) -> Dict[str, Any
             _add_edge(ds_id, triad, "HAS_RESOURCE", label="has_resource")
             for f in res.get("fields") or []:
                 if isinstance(f, dict):
-                    c_ref = str(f.get("concept") or f.get("rdfType") or "").strip()
+                    c_ref = str(
+                        f.get("concept_id")
+                        or f.get("concept")
+                        or f.get("rdf_type")
+                        or f.get("rdfType")
+                        or f.get("concept_ref")
+                        or ""
+                    ).strip()
                     if c_ref:
                         _add_node(c_ref, title=f.get("title") or f.get("name") or c_ref, node_type="concept")
                         _add_edge(triad, c_ref, "MEASURES_CONCEPT", label=str(f.get("name", "")))
@@ -479,8 +532,8 @@ def build_knowledge_graph_v2(catalog_url: Optional[str] = None) -> Dict[str, Any
             c_type = str(c_copy.get("type") or "").lower()
             ref_p = str(c_copy.get("path") or c_copy.get("ref") or "").strip()
             if (c_type in ("owl-cli", "okf-cli") or "owl-cli" in ref_p.lower() or "okf-cli" in ref_p.lower()) and ref_p and not c_copy.get("binary"):
-                ext_file = child / ref_p.lstrip("./")
-                if ext_file.exists():
+                ext_file = (child / ref_p).resolve()
+                if is_path_within_root(child, ext_file) and ext_file.exists():
                     try:
                         _hydrate_external_cli_contract(c_copy, ext_file.read_text(encoding="utf-8"))
                     except Exception:
@@ -506,8 +559,8 @@ def build_knowledge_graph_v2(catalog_url: Optional[str] = None) -> Dict[str, Any
                 svc_title = f"OpenAPI Service ({slug})"
                 oa_doc = None
                 if ref_p and yaml is not None:
-                    oa_file = child / ref_p.lstrip("./")
-                    if oa_file.exists():
+                    oa_file = (child / ref_p).resolve()
+                    if is_path_within_root(child, oa_file) and oa_file.exists():
                         try:
                             oa_doc = yaml.safe_load(oa_file.read_text(encoding="utf-8"))
                         except Exception:
@@ -1077,6 +1130,48 @@ def handle_jsonrpc(request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 from datamesh.server import process_handshake
                 data = process_handshake(args)
                 return make_tool_result(msg_id, data)
+
+            elif tool_name == "okf_translate_manifest":
+                content = str(args.get("content") or "")
+                if not content.strip():
+                    return make_tool_error(msg_id, "Missing required 'content' argument.")
+                if "\n" not in content and is_forbidden_local_ref(content):
+                    return make_tool_error(
+                        msg_id,
+                        "Local filesystem paths are not allowed; provide raw manifest content.",
+                    )
+                to_fmt = str(args.get("target_format") or args.get("to") or "dcat")
+                from_fmt = str(args.get("source_format") or args.get("from_format") or "auto")
+                translated = dm.translate(content, to=to_fmt, from_format=from_fmt)
+                return make_tool_result(msg_id, {
+                    "source_format": from_fmt,
+                    "target_format": to_fmt,
+                    "output": translated,
+                })
+
+            elif tool_name == "okf_execute_contract":
+                target = str(args.get("target") or "")
+                if not target.strip():
+                    return make_tool_error(msg_id, "Missing required 'target' argument.")
+                if is_forbidden_local_ref(target):
+                    return make_tool_error(
+                        msg_id,
+                        "Local filesystem paths are not allowed; provide an http(s) URL or a catalog triad.",
+                    )
+                if target.startswith(("http://", "https://")):
+                    try:
+                        validate_proxy_url(target)
+                    except (ValueError, PermissionError) as guard_err:
+                        return make_tool_error(msg_id, str(guard_err))
+                contract_name = str(args.get("contract_name") or "")
+                raw_params = args.get("params")
+                safe_params = (
+                    {str(k): str(v) for k, v in raw_params.items()}
+                    if isinstance(raw_params, dict)
+                    else None
+                )
+                result = dm.exec_contract(target, contract_name=contract_name, params=safe_params)
+                return make_tool_result(msg_id, result)
 
             else:
                 return {

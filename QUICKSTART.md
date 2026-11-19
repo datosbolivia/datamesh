@@ -1,6 +1,6 @@
 # Guía de Inicio Rápido (Quickstart) — DataMesh SDK
 
-Bienvenido a **DataMesh SDK**, la infraestructura abierta y soberana para consultar, federar y analizar datos abiertos (OKF / ODKF v0.2) con soporte para múltiples catálogos descentralizados, motor SQL en memoria (DuckDB) y servidor MCP (Model Context Protocol) para agentes de Inteligencia Artificial.
+Bienvenido a **DataMesh SDK**, la infraestructura abierta y soberana para consultar, traducir y ejecutar datos abiertos (**OKF / ODKF v0.3**) con soporte para múltiples catálogos descentralizados, perfil W3C YAML-LD (`https://openknowledgeformat.org/ns/v0.3.jsonld`), motor SQL en memoria (**DuckDB**), gobernanza **W3C ODRL 2.2 / DPV** (`zero_microdata`, `min_group_size: 5`) y servidor **Model Context Protocol (MCP)** para agentes de Inteligencia Artificial.
 
 Repositorio oficial: [https://github.com/datosbolivia/datamesh.git](https://github.com/datosbolivia/datamesh.git)
 
@@ -12,11 +12,10 @@ Repositorio oficial: [https://github.com/datosbolivia/datamesh.git](https://gith
 ```bash
 git clone https://github.com/datosbolivia/datamesh.git
 cd datamesh
-git checkout core-go-sdk
 ```
 
 ### 1.2 Opción A: Python SDK y CLI (Recomendado para Ciencia de Datos y MCP)
-Requiere Python 3.9+:
+Requiere Python 3.10+:
 
 ```bash
 # Instalación en modo desarrollo
@@ -31,18 +30,19 @@ Verificar la instalación:
 datamesh --help
 ```
 
-### 1.3 Opción B: Go Core CLI (Binario Nativo Ultraligero)
-Requiere Go 1.22+:
+### 1.3 Opción B: Go Core CLI y Artefactos FFI/WASM (`open-knowledge-format`)
+Requiere Go 1.22+ desde el repositorio hermano `open-knowledge-format/src`:
 
 ```bash
-cd core-go
-go build -o ../datamesh adapters/inbound/cli/main.go
-cd ..
-./datamesh --help
+cd ../open-knowledge-format/src
+go build -o ../bin/okf ./cmd/okf
+go build -o ../bin/datamesh ./adapters/inbound/cli
+go build -buildmode=c-shared -o ../bin/libdatamesh.so ./adapters/inbound/cshared
+GOOS=js GOARCH=wasm go build -o ../bin/datamesh.wasm ./adapters/inbound/wasm
 ```
 
-### 1.4 Opción C: TypeScript / Navegador Web
-Para entornos frontend o dashboards sin backend:
+### 1.4 Opción C: TypeScript / Navegador Web / Node CLI
+Para entornos frontend, dashboards sin backend o ejecución de pasarela Node:
 
 ```bash
 cd bindings/typescript
@@ -75,7 +75,7 @@ export DATAMESH__GITHUB_TOKEN="ghp_tu_token"
 ```
 
 ### 2.2 Archivo de Configuración (`datamesh.json` o `datamesh.yaml`)
-Crea un archivo `datamesh.yaml` en la raíz de tu proyecto:
+Crea un archivo `datamesh.yaml` (u `okf.yaml`) en la raíz de tu proyecto:
 
 ```yaml
 # Catálogo base por defecto
@@ -101,61 +101,64 @@ adapters:
 
 ## 3. Uso desde la Línea de Comandos (CLI)
 
-### 3.1 Descubrir Catálogos Soberanos
-Descarga y parsea de forma concurrente todos los catálogos configurados (`llms.txt`):
+### 3.1 Descubrir Catálogos Soberanos y Endpoints Well-Known
+Sondea `/.well-known/okf.json` (con respaldo `/.well-known/datamesh.json`) o descarga catálogos `llms.txt` concurrentemente:
 
 ```bash
 # Descubrir todos los catálogos federados
 datamesh catalog
 
-# Descubrir un catálogo específico
+# Descubrir un catálogo específico o capacidades de un portal
 datamesh catalog https://datosbolivia.github.io/llms.txt
+datamesh discover https://datos.gob.bo
 ```
 
 ### 3.2 Buscar Productos de Datos
-Filtra por palabra clave en título, descripción o dominio temático:
+Filtra por palabra clave en título, descripción o dominio temático (insensible a tildes):
 
 ```bash
 datamesh search elecciones
 datamesh search "calidad del aire"
 ```
 
-### 3.3 Inspeccionar un Data Product (OKF v0.2)
-Obtén y valida el manifiesto, dimensiones, contratos y linaje de un nodo:
+### 3.3 Inspeccionar un Data Product (OKF / ODKF v0.3)
+Obtén y valida el manifiesto W3C YAML-LD, dimensiones, contratos y linaje de un nodo:
 
 ```bash
 datamesh get https://datosbolivia.github.io/raw/nodes/elecciones-bolivia/index.md
 ```
 
-### 3.4 Consultas Tabulares Simples
-Filtra recursos CSV/TSV locales o remotos:
+### 3.4 Traducción Biyectiva Multi-Estándar (`datamesh translate`)
+Convierte manifiestos entre `okf`, `dcat` (W3C JSON-LD), `ckan`, `datapackage` (Frictionless), `stac` y `schema-org` preservando campos propios en `_extras`:
 
 ```bash
-datamesh query ./core-go/testdata/mock_data_elecciones.csv --filter departamento="La Paz" --limit 5
+# Exportar nodo OKF Markdown a W3C DCAT v3 JSON-LD
+datamesh translate ./examples/bundles/air_quality_bolivia/index.md --to dcat
+
+# Reconstruir CKAN desde DCAT preservando _extras.ckan
+datamesh translate dcat_export.json --from dcat --to ckan
 ```
 
-### 3.5 Consultas SQL Completas con DuckDB y Tríadas Canónicas
-Ejecuta consultas **ANSI SQL completas** referenciando tablas mediante la tríada `"catalogo:dataset:resource"`. El motor normaliza sobre la marcha la heterogeneidad de formatos (CSV, TSV, Parquet, JSON):
+### 3.5 Ejecutar Contratos Multimodales (`datamesh exec`)
+Despacha contratos declarativos `okf-cli` / `owl-cli` u `openapi` / `http` / `sparql` bajo evaluación de política W3C ODRL 2.2 / DPV:
 
 ```bash
-# Agregación SQL
+datamesh exec censo:poblacion:index --contract okf-cli --param anio=2024
+```
+
+### 3.6 Consultas Tabulares Simples y SQL ANSI con DuckDB
+Filtra recursos CSV/TSV o ejecuta SQL completo con tríadas canónicas (`"catalogo:dataset:resource"`):
+
+```bash
+# Consulta tabular simple
+datamesh query ./testdata/mock_data_elecciones.csv --filter departamento="La Paz" --limit 5
+
+# Agregación SQL con DuckDB
 datamesh sql "
 SELECT departamento, SUM(votos_validos) as total_votos
-FROM 'core-go/testdata/mock_data_elecciones.csv'
+FROM 'testdata/mock_data_elecciones.csv'
 GROUP BY departamento
 ORDER BY total_votos DESC"
-
-# JOIN cruzado entre formatos distintos (CSV + Parquet)
-datamesh sql "
-SELECT 
-    e.departamento,
-    SUM(e.votos_validos) as votos_totales,
-    p.presupuesto,
-    p.sector
-FROM 'bolivia:elecciones:votos' e
-JOIN 'municipal:presupuesto:ejecucion' p ON e.departamento = p.municipio
-GROUP BY e.departamento, p.presupuesto, p.sector
-ORDER BY votos_totales DESC"
 ```
 
 ---
@@ -165,30 +168,28 @@ ORDER BY votos_totales DESC"
 ```python
 import datamesh as dm
 
-# 1. Descubrimiento federado
+# 1. Descubrimiento federado y de endpoint (/.well-known/okf.json -> fallback datamesh.json)
 catalogo = dm.discover()
-print(f"Catálogos conectados: {catalogo.get('source_catalogs')}")
-print(f"Total datasets encontrados: {len(catalogo.get('entries', []))}")
+endpoint = dm.discover_endpoint("https://datosbolivia.github.io")
 
 # 2. Búsqueda semántica / por palabra clave
 resultados = dm.search("elecciones")
 for r in resultados:
     print(f"- {r['title']} ({r['domain']}) -> {r['resolved_url']}")
 
-# 3. Inspección de metadatos OKF
+# 3. Inspección de metadatos OKF v0.3
 nodo = dm.get("https://datosbolivia.github.io/raw/nodes/elecciones-bolivia/index.md")
-print(f"Tipo: {nodo['manifest']['type']}, Dimensiones: {nodo['manifest']['dimensions']}")
+print(f"Tipo: {nodo['manifest']['type']}, Dimensiones: {nodo['manifest'].get('dimensions')}")
 
-# 4. Consulta ANSI SQL con DuckDB y Tríadas Canónicas
-query_sql = """
-SELECT departamento, SUM(votos_validos) as total_votos
-FROM 'bolivia:elecciones:votos'
-GROUP BY departamento
-ORDER BY total_votos DESC
-"""
-resultado = dm.sql(query_sql, table_mapping={
-    "bolivia:elecciones:votos": "core-go/testdata/mock_data_elecciones.csv"
-})
+# 4. Traducción biyectiva W3C + _extras y despacho de contratos multimodales
+dcat_jsonld = dm.translate("./examples/bundles/air_quality_bolivia/index.md", to="dcat")
+contrato_out = dm.exec_contract("./examples/bundles/cndc_despacho_electrico/index.md", params={"fecha": "2026-05-01"})
+
+# 5. Consulta ANSI SQL con DuckDB y Tríadas Canónicas
+resultado = dm.sql(
+    "SELECT departamento, SUM(votos_validos) AS total_votos FROM 'bolivia:elecciones:votos' GROUP BY departamento",
+    table_mapping={"bolivia:elecciones:votos": "testdata/mock_data_elecciones.csv"},
+)
 print("Columnas:", resultado["columns"])
 print("Filas:", resultado["rows"])
 ```
@@ -197,7 +198,7 @@ print("Filas:", resultado["rows"])
 
 ## 5. Configurar el Servidor MCP para Agentes de IA
 
-DataMesh incluye un servidor **Model Context Protocol (MCP)** nativo sobre `stdio`, permitiendo a herramientas como **Claude Desktop**, **Cursor**, **Antigravity**, **Cline** u otros agentes interactuar con datos federados y ejecutar consultas SQL.
+DataMesh incluye un servidor **Model Context Protocol (MCP)** nativo sobre `stdio`, permitiendo a herramientas como **Claude Desktop**, **Cursor**, **Antigravity**, **Cline** u otros agentes interactuar con datos federados, traducir manifiestos y despachar contratos gobernados por ODRL 2.2.
 
 ### 5.1 Iniciar el Servidor Manualmente
 ```bash
@@ -227,9 +228,12 @@ Agrega el servidor en tu archivo `claude_desktop_config.json`:
 |---|---|
 | `datamesh_discover_catalogs` | Descubre datasets en catálogos soberanos federados o específicos. |
 | `datamesh_search_catalog` | Busca por palabra clave en título, descripción o dominio. |
-| `datamesh_get_dataproduct` | Lee manifiesto, dimensiones y linaje de un nodo OKF v0.2. |
-| `datamesh_query_resource` | Filtra datos tabulares simples (CSV/TSV). |
+| `datamesh_get_dataproduct` | Lee manifiesto OKF v0.3, contrato sintetizado, dimensiones y linaje de un nodo. |
+| `datamesh_query_resource` | Filtra datos tabulares simples (CSV/TSV) respetando `zero_microdata` y `OE6`. |
 | `datamesh_sql_query` | Ejecuta consultas ANSI SQL completas con DuckDB usando tríadas `"catalogo:dataset:resource"`. |
+| `datamesh_discover_endpoint` | Sondea `/.well-known/okf.json` (con fallback `/.well-known/datamesh.json`) y CKAN. |
+| `okf_translate_manifest` | Traduce manifiestos bijectivamente (`okf`, `dcat`, `ckan`, `datapackage`, `stac`, `schema-org`) preservando `_extras`. |
+| `okf_execute_contract` | Ejecuta contratos declarativos (`okf-cli`, `openapi`, `sparql`) bajo gobernanza ODRL 2.2 / DPV. |
 
 ---
 

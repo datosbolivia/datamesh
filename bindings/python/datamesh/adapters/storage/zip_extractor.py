@@ -14,6 +14,17 @@ except ImportError:
     yaml = None
 
 from datamesh.constants import get_cache_dir
+from datamesh.domain.w3c import is_path_within_root
+
+
+def _validate_archive_member_path(raw_path: str) -> str:
+    """Enforce OE7 Zip Slip guard on archive paths and #fragment hints."""
+    norm = raw_path.replace("\\", "/").strip()
+    if not norm:
+        raise PermissionError("OE7-PATH-TRAVERSAL: empty archive member path")
+    if norm.startswith("/") or ".." in norm.split("/"):
+        raise PermissionError(f"OE7-PATH-TRAVERSAL: illegal archive path '{raw_path}'")
+    return norm
 
 def extract_zip_tabular_resource(
     zip_path: str | Path,
@@ -30,8 +41,12 @@ def extract_zip_tabular_resource(
     raw_zip_str = str(zip_path)
     if "#" in raw_zip_str:
         raw_zip_str, frag_hint = raw_zip_str.split("#", 1)
+        if frag_hint.strip():
+            _validate_archive_member_path(frag_hint.strip())
         if not target_hint and frag_hint.strip():
             target_hint = frag_hint.strip()
+    elif target_hint and ("/" in target_hint or "\\" in target_hint or ".." in target_hint):
+        _validate_archive_member_path(target_hint)
     zip_p = Path(raw_zip_str).resolve()
     if not zip_p.exists() or not zip_p.is_file():
         return None, None
@@ -130,7 +145,10 @@ def extract_zip_tabular_resource(
                 to_extract = matched[:min(5, len(matched))]
 
             for m in to_extract:
-                dest_file = unpacked_root / m
+                _validate_archive_member_path(m)
+                dest_file = (unpacked_root / m).resolve()
+                if not is_path_within_root(unpacked_root, dest_file):
+                    raise PermissionError(f"OE7-PATH-TRAVERSAL: archive member '{m}' escapes unpack directory")
                 if not dest_file.exists() or dest_file.stat().st_size == 0:
                     dest_file.parent.mkdir(parents=True, exist_ok=True)
                     z.extract(m, unpacked_root)
@@ -138,7 +156,10 @@ def extract_zip_tabular_resource(
             extracted_glob = str(unpacked_root / target_path)
             return extracted_glob, target_format
         else:
-            dest_file = unpacked_root / target_path
+            _validate_archive_member_path(target_path)
+            dest_file = (unpacked_root / target_path).resolve()
+            if not is_path_within_root(unpacked_root, dest_file):
+                raise PermissionError(f"OE7-PATH-TRAVERSAL: archive member '{target_path}' escapes unpack directory")
             if not dest_file.exists() or dest_file.stat().st_size == 0:
                 dest_file.parent.mkdir(parents=True, exist_ok=True)
                 z.extract(target_path, unpacked_root)

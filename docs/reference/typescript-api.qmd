@@ -3,11 +3,24 @@ title: "Referencia de API: TypeScript"
 subtitle: "Paquete @datamesh/sdk para navegadores y Node.js"
 ---
 
-El paquete `@datamesh/sdk` expone tipos tipados estrictos y funciones asíncronas para interactuar con DataMesh.
+El paquete `@datamesh/sdk` expone constantes, tipos estrictos y funciones síncronas/asíncronas conformes a **OKF / ODKF v0.3**.
 
-## Tipos Principales
+## Constantes y Tipos Principales (v0.3)
 
 ```typescript
+export const OKF_IMPLICIT_CONTEXT = "https://openknowledgeformat.org/ns/v0.3.jsonld";
+
+export type AuthenticityStatus = "unsigned" | "self-signed" | "trusted-signer" | "invalid";
+
+export type ResourceNature =
+  | "tabular"
+  | "multidimensional"
+  | "geospatial"
+  | "document"
+  | "graph"
+  | "service_api"
+  | "model";
+
 export interface CatalogEntry {
   title: string;
   uri: string;
@@ -54,7 +67,13 @@ Descubre las entradas de un catálogo remoto vía `llms.txt`.
 Filtra entradas del catálogo de acuerdo al texto proporcionado.
 
 ### `get(uri: string): Promise<DataProduct>`
-Obtiene el descriptor y metadatos de un nodo de datos OKF v0.2.
+Obtiene el descriptor y metadatos W3C YAML-LD de un nodo de datos OKF/ODKF v0.3.
+
+### `translateManifestSync(content: string, targetFormat: string, sourceFormat?: string): string`
+Traduce síncronamente manifiestos entre `okf`, `dcat`, `ckan`, `datapackage`, `stac` y `schema-org` preservando `_extras`.
+
+### `translateManifest(content: string, targetFormat: string, sourceFormat?: string): Promise<string>`
+Traduce asíncronamente delegando al runtime WASM (`OKF.translate` / `DataMesh.translate`) cuando está cargado, o al traductor biyectivo en TypeScript.
 
 ### `query(resourceUri: string, options?: { filters?: Record<string, string>; limit?: number }): Promise<QueryResult>`
 Descarga y filtra un recurso CSV en memoria con soporte streaming.

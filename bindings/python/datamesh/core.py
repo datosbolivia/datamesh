@@ -52,6 +52,8 @@ from datamesh.usecases.query_resource import QueryResourceUseCase
 from datamesh.usecases.resolve_dataproduct import ResolveDataProductUseCase
 from datamesh.usecases.resolve_resource import ResolveAndCacheResourceUseCase
 from datamesh.usecases.semantic_alignment import SemanticAlignmentUseCase
+from datamesh.usecases.translate_manifest import TranslateManifestUseCase
+from datamesh.usecases.exec_contract import ExecuteContractUseCase
 from datamesh.usecases.validate_resource import ValidateResourceUseCase
 
 
@@ -131,6 +133,10 @@ class DataMeshRuntime:
         self._ckan_client = CKANClientAdapter()
         self._harvest_ckan_usecase = HarvestCKANUseCase(self._ckan_client)
         self._lineage_usecase = DatasetLineageUseCase(catalog_discovery_fn=self.discover)
+        self._translate_usecase = TranslateManifestUseCase(bridge=self._bridge)
+        self._exec_contract_usecase = ExecuteContractUseCase(
+            resolve_dataproduct_usecase=self._resolve_dataproduct,
+        )
 
     @property
     def lineage_store(self) -> SQLiteLineageStore:
@@ -311,8 +317,38 @@ class DataMeshRuntime:
         return {"verdict": "error", "reason": "Go core library unavailable for attestation"}
 
     def discover_endpoint(self, target_url: str) -> Optional[WellKnownDiscovery]:
-        """Discovers catalog metadata and auth specs via /.well-known/datamesh.json."""
+        """Discovers catalog metadata and auth specs via /.well-known/okf.json or /.well-known/datamesh.json."""
         return self._discover_usecase.execute(target_url)
+
+    def translate(
+        self,
+        content_or_path: Union[str, Path],
+        to: str = "dcat",
+        from_format: str = "auto",
+        via: Optional[str] = None,
+    ) -> str:
+        """Bijective W3C + _extras manifest translator across OKF, DCAT, CKAN, DataPackage, STAC, Schema.org."""
+        return self._translate_usecase.execute(
+            content_or_path=content_or_path,
+            to=to,
+            from_format=from_format,
+            via=via,
+        )
+
+    def exec_contract(
+        self,
+        target: str,
+        contract_name: str = "",
+        params: Optional[Dict[str, str]] = None,
+        trusted_identity: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Executes a governed multimodal contract (okf-cli/owl-cli/openapi/http/sparql) under W3C ODRL 2.2 policy."""
+        return self._exec_contract_usecase.execute(
+            target=target,
+            contract_name=contract_name,
+            params=params,
+            trusted_identity=trusted_identity,
+        )
 
     def harvest_ckan(
         self,

@@ -13,7 +13,8 @@
        |                              INBOUND PORTS                               |
        |  - CatalogServicePort (DiscoverAll, Discover, Search)                    |
        |  - DataProductServicePort (Resolve, Validate)                            |
-       |  - QueryServicePort (Query)                                              |
+       |  - QueryServicePort (Query, ExecuteSQL)                                  |
+       |  - TranslationServicePort & InteractionServicePort (Translate, Exec)     |
        |  - ConfigServicePort (GetConfig)                                         |
        +--------------------------------------------------------------------------+
                                             |
@@ -21,17 +22,18 @@
        +--------------------------------------------------------------------------+
        |                               USE CASES                                  |
        |  - DiscoverCatalogUseCase (Multi-catalog concurrent federation)          |
-       |  - ResolveDataProductUseCase (OKF v0.2 frontmatter parser)               |
-       |  - QueryDataProductUseCase (In-memory projection & filtering)            |
+       |  - ResolveDataProductUseCase (OKF v0.3 W3C YAML-LD frontmatter parser)   |
+       |  - QueryDataProductUseCase (ODRL 2.2/DPV-gated projection & SQL)         |
+       |  - TranslateUseCase (Bijective W3C + _extras) & InteractUseCase (exec)   |
        |  - ConfigUseCase (Hierarchical loader)                                   |
        +--------------------------------------------------------------------------+
                                             |
                                             v
        +--------------------------------------------------------------------------+
        |                                 DOMAIN                                   |
-       |  - DataProduct (Aggregate Root), Manifest, Resource, Contract, Lineage   |
-       |  - Catalog, CatalogEntry (with CatalogSource attribution)                |
-       |  - QueryRequest, QueryResult                                             |
+       |  - DataProduct, Manifest (W3C YAML-LD + _extras), ResourceNature, Policy |
+       |  - Catalog, CatalogEntry, AuthenticityStatus (eddsa-jcs-2022)            |
+       |  - QueryRequest, QueryResult, EffectivePolicyProfile (min_group_size: 5) |
        |  - Config, BaseConfig (CatalogURLs list, Adapter options)                 |
        +--------------------------------------------------------------------------+
                                             |
@@ -41,7 +43,8 @@
        |  - CatalogResolverPort                                                   |
        |  - DataProductResolverPort                                               |
        |  - StoragePort                                                           |
-       |  - QueryEnginePort                                                       |
+       |  - QueryEnginePort & InteractionPort                                     |
+       |  - FormatTranslatorPort & TrustVerifierPort                              |
        |  - ManifestParserPort                                                    |
        |  - UnifiedMetadataReaderPort                                             |
        |  - ConfigLoaderPort                                                      |
@@ -64,7 +67,7 @@ El SDK unifica la memoria de procedencia con el gestor de caché temporal en una
   - *Estado Operacional y Caché (SQLite):* `metadata.db` para datos de alta frecuencia, efímeros o derivados. Auto-reparable ante borrado accidental.
 - **Esquema Relacional Unificado:**
   - `cache_entries`: Índice de recursos descargados (clave hash, URI original, ruta física, SHA-256, ETag, último acceso `last_accessed`).
-  - `dns_cache`: Resolución y probing de nodos soberanos (`/.well-known/datamesh.json`, endpoints CKAN, capacidades, latencia y estado con TTL).
+  - `dns_cache`: Resolución y probing de nodos soberanos (`/.well-known/okf.json` prioritario y fallback `/.well-known/datamesh.json`, endpoints CKAN, capacidades, latencia y estado con TTL).
   - `keys_cache`: Caché de claves públicas criptográficas de autores (OpenSSH/Ed25519) sincronizadas remotamente.
   - `executions`: Eventos de ejecución de pipelines y scripts monitoreados (ID de corrida, tríada, duración, código de salida).
   - `lineage_sources`: Fuentes de entrada, con `cache_key` foránea hacia `cache_entries.key`.
@@ -145,7 +148,7 @@ datamesh/
 │   │   └── llmstxt_catalog.py # LLMSTxtCatalogFetcher (parseo de índices federados llms.txt)
 │   ├── workspace/
 │   │   └── local_workspace.py # LocalWorkspaceResolver (tríada -> ruta física: caché y proyectos hermanos)
-│   ├── go_bridge.py         # GoCoreBridge (único puente ctypes/C-ABI hacia libdatamesh.so; retornos c_void_p para preservar el puntero Go y liberarlo con DataMeshFreeString — ADR 0022)
+│   ├── go_bridge.py         # GoCoreBridge (único puente ctypes/C-ABI hacia libdatamesh.so, incluyendo DataMeshTranslateManifest; retornos c_void_p liberados con DataMeshFreeString — ADR 0022, ADR 0033)
 │   └── web.py               # fetch_text / safe_urlopen (lectura file://, http(s) y local)
 ├── usecases/                # Orquestación de aplicación
 │   ├── resolve_resource.py  # ResolveAndCacheResourceUseCase (caché + adaptadores; lookup de datapackage delegado a LocalWorkspaceResolver)
@@ -160,17 +163,17 @@ datamesh/
 └── mcp_server.py            # Inbound Adapter: Protocolo MCP JSON-RPC
 ```
 
-## 5. Unificación de Manifiestos y Formatos de Lectura en Go Core (`core-go/`)
+## 5. Unificación de Manifiestos y Formatos de Lectura en Go Core (`open-knowledge-format/src/`)
 
-Para desacoplar el núcleo de formatos específicos y garantizar cero dependencias de terceros en CGO y WASM:
+Para desacoplar el núcleo de formatos específicos y garantizar cero dependencias de terceros en CGO y WASM (`gopkg.in/yaml.v3` como única dependencia externa):
 
-- **Dominio (`core-go/domain/package.go`):** Entidad `PackageManifest` y tipos `PackageResource`, que normalizan cualquier especificación de metadatos abierta a una representación estándar en memoria, soportando resolución tolerante a fallos mediante `FindResource` y normalización fonética / slugificada (`Slugify`).
-- **Puerto de Parser Abstracto (`core-go/ports/outbound/package_reader.go`):** Interfaz `ManifestParserPort` que desacopla la lectura física de archivos del análisis sintáctico. Permite incorporar nuevos estándares (DCAT-AP, RO-Crate, CKAN) simplemente registrando nuevos parsers sin modificar los casos de uso.
-- **Lector Unificado (`core-go/adapters/outbound/manifests/unified_reader.go`):** Implementa `UnifiedMetadataReaderPort` e inspecciona directorios de nodos y catálogos en orden de precedencia:
+- **Dominio (`open-knowledge-format/src/domain/`):** Entidad `DataProduct` y `Manifest` W3C YAML-LD con `@context` implícito (`https://openknowledgeformat.org/ns/v0.3.jsonld`), contenedor biyectivo `_extras.<namespace>` y campos inline (`CustomFields`), normalizando cualquier especificación abierta con resolución tolerante mediante `FindResource` y `Slugify`.
+- **Puerto de Parser Abstracto (`src/ports/outbound/package_reader.go`):** Interfaz `ManifestParserPort` que desacopla la lectura física de archivos del análisis sintáctico (DCAT v3, CKAN, STAC, Schema.org, Frictionless).
+- **Lector Unificado (`src/adapters/outbound/manifests/unified_reader.go`):** Implementa `UnifiedMetadataReaderPort` e inspecciona directorios de nodos y catálogos en orden de precedencia:
   1. `datapackage.json` (Frictionless JSON vía `DataPackageJSONParser`)
   2. `datapackage.yaml` y `datapackage.yml` (Frictionless YAML vía `DataPackageYAMLParser` nativo sin librerías externas)
-  3. `index.md` (Open Knowledge Format v0.2 vía `OKFMarkdownParser`)
-  4. `llms.txt` y `llms-full.txt` (Índices federados vía `LLMsTxtParser`)
+  3. `index.md` (Open Knowledge Format v0.3 W3C YAML-LD vía `OKFMarkdownParser`, con regla `PE3` para Root Concept Manifest DCAT)
+  4. `llms.txt` y `llms-full.txt` (Índices federados bilingües vía `domain.ParseLLMSTxtCatalog`)
 - **Resolución Determinista de Tríadas (`TriadResolverPort`):** Vincula las tríadas canónicas `[catalogo:dataset:resource]` directamente al recurso físico subyacente tanto en C-ABI (`libdatamesh.so`) como en WebAssembly para navegadores web.
 
 ## 6. Separación Canónica: Go Core como Autoridad de Dominio y Bindings como Adaptadores de Borde
@@ -201,35 +204,38 @@ En cumplimiento del patrón Ports & Adapters y las directrices de `hexagonal-arc
 ```
 
 ### Principios Rectores:
-1. **Autoridad de Dominio en Go Core**: Ningún binding redefine reglas de negocio ni heurísticas de validación de esquemas OKF v0.2. Las tríadas canónicas (`cat:ds:res`), sintaxis de rutas con barras (`cat/ds/res`) y URLs de datasets (`https://.../datasets/ds/res.ext`) son procesadas uniformemente.
-2. **Fachada Unificada**:
+1. **Autoridad de Dominio en Go Core**: Ningún binding redefine reglas de negocio ni heurísticas de validación de esquemas OKF/ODKF v0.3 (`open-knowledge-format/src/domain/`). Las tríadas canónicas (`cat:ds:res`), sintaxis de rutas con barras (`cat/ds/res`), direcciones DNS soberanas (`<dataset>.<resource>@<catalog>`) y URLs de datasets (`https://.../datasets/ds/res.ext`) son procesadas uniformemente.
+2. **Fachada Unificada (`datamesh`)**:
    - `discover(catalog_url?)`
    - `discover_endpoint(target_url)`
    - `search(keyword, catalog_url?)`
    - `get(uri_or_url)`
    - `query(resource_uri, filters?, limit?)`
    - `sql(sql_query, options?)`
+   - `validate(target)`
+   - `translate(content_or_path, to?, from_format?, via?)`
+   - `exec_contract(target, contract_name?, params?)`
    - `publish(dataset_path, targets?, options?)`
-    - `align_semantics(datapackage_or_schema)`
-    - `resolve_concept_correspondences(source_mapping, target_mapping, concept_catalog?)`
-    - `generate_cross_dataset_join_sql(source_mapping, source_alias, target_mapping, target_alias, concept_catalog?)`
-    - `diff_bundles(old_path, new_path)`
-    - `attest_computation(concept_path, actual_sql?, actual_result?)`
-    - `harvest_ckan(ckan_url, ...)`
-    - `create_datapackage(name, title?, files?, resources?, output_file?, sources?, transformations?, lineage?)`
-    - `link_concept(datapackage, resource, column, concept_ref?, value_mappings?)`
-    - `explain_categories(datapackage, output_concepts_dir)`
-    - `lineage(target?, search_dirs?, catalog_url?)`
-    - `get_lineage(dataset_id_or_path, search_dirs?, catalog_url?)`
-3. **Paridad de Herramientas MCP**: Servidores MCP exponen herramientas canónicas (`datamesh_discover_catalogs`, `datamesh_search_catalog`, `datamesh_get_dataproduct`, `datamesh_query_resource`, `datamesh_sql_query`, `datamesh_discover_endpoint`, `datamesh_harvest_ckan`, `datamesh_get_lineage`) con idénticos contratos JSON-RPC 2.0.
+   - `align_semantics(datapackage_or_schema)`
+   - `resolve_concept_correspondences(source_mapping, target_mapping, concept_catalog?)`
+   - `generate_cross_dataset_join_sql(source_mapping, source_alias, target_mapping, target_alias, concept_catalog?, allow_close_match?)`
+   - `diff_bundles(old_path, new_path)`
+   - `attest_computation(concept_path, actual_sql?, actual_result?)`
+   - `harvest_ckan(ckan_url, ...)`
+   - `create_datapackage(name, title?, files?, resources?, output_file?, sources?, transformations?, lineage?)`
+   - `link_concept(datapackage, resource, column, concept_ref?, value_mappings?)`
+   - `explain_categories(datapackage, output_concepts_dir)`
+   - `lineage(target?, search_dirs?, catalog_url?)`
+   - `get_lineage(dataset_id_or_path, search_dirs?, catalog_url?)`
+3. **Paridad de Herramientas MCP**: Servidores MCP exponen herramientas canónicas (`datamesh_discover_catalogs`, `datamesh_search_catalog`, `datamesh_get_dataproduct`, `datamesh_query_resource`, `datamesh_sql_query`, `datamesh_discover_endpoint`, `datamesh_get_lineage`, `datamesh_handshake`, `datamesh_resolve_context`, `datamesh_read_concept_body`, `datamesh_get_knowledge_graph`, `okf_translate_manifest`, `okf_execute_contract`) con idénticos contratos JSON-RPC 2.0.
 
 4. **Resiliencia de Infraestructura en Adaptadores de Borde**:
    - Fallos de certificados SSL de portales de gobierno son absorbidos a nivel de adaptador (`DuckDBQueryEngine` -> `HttpAdapter` con `ssl.CERT_NONE` hacia temporal cache) sin contaminar los casos de uso ni la capa de dominio.
 
 5. **Aislamiento Estricto de Capas (ADR 0017)**:
-   - **Dominio**: concentra toda regla de negocio. Las reglas normativas OKF/ODKF (`ValidateConceptContent`, `ValidateBundle`, `ValidateTriad`, SHA-256, SKOS) y la reconstrucción `CKANPackage -> PackageManifest` (`ReconstructManifestFromCKAN`) residen en `core-go/domain/`.
+   - **Dominio**: concentra toda regla de negocio. Las reglas normativas OKF/ODKF (`ValidateConceptContent`, `ValidateBundle`, `ValidateTriad`, `NormalizeW3CFrontmatterMap`, `CanonicalizeJCS`, `VerifyConceptSignatures`, `EvaluateActionAccess`, `TranslateManifestBytes`) y la reconstrucción `CKANPackage -> PackageManifest` (`ReconstructManifestFromCKAN`) residen en `open-knowledge-format/src/domain/`.
    - **Puertos:** los adaptadores outbound dependen exclusivamente de puertos (`UnifiedMetadataReaderPort`, `CKANClientPort`), nunca de otro adaptador. Los casos de uso no acceden a detalles privados de otros casos de uso; dependen de puertos y del dominio.
-   - El composition root (`cli/main.go`, `cshared/exports.go`, `wasm/main_wasm.go`) es el único lugar que conoce e inyecta adaptadores concretos.
+   - El composition root (`cli/main.go`, `cmd/okf/main.go`, `cshared/exports.go`, `wasm/main_wasm.go`) es el único lugar que conoce e inyecta adaptadores concretos.
 
 6. **Composition Root Delgado en Python (ADR 0018)**:
    - `datamesh/core.py` (`DataMeshRuntime`) se limita a instanciar y cablear dependencias; no contiene lógica de ctypes, parseo de catálogos, resolución de workspace ni fallbacks tabulares.
@@ -260,7 +266,7 @@ En cumplimiento del patrón Ports & Adapters y las directrices de `hexagonal-arc
                                                 v
 +-----------------------------------------------------------------------------------------------+
 |                                          USE CASES                                            |
-|  - DiscoverWellKnownUseCase (Sondeo /.well-known/datamesh.json y fallback CKAN status_show)   |
+|  - DiscoverWellKnownUseCase (Sondeo /.well-known/okf.json -> fallback datamesh.json y CKAN) |
 |  - HarvestCKANUseCase (Ingesta Action API v3, reconstrucción datapackage.yaml e index.md)    |
 +-----------------------------------------------------------------------------------------------+
                                                 |
@@ -301,7 +307,7 @@ En cumplimiento del patrón Ports & Adapters y las directrices de `hexagonal-arc
 +-----------------------------------------------------------------------------------------------+
 |                                          USE CASES                                            |
 |  - CreateDataPackageUseCase: Inferencia DuckDB/CSV/Parquet de esquemas e inspección de ZIPs. |
-|  - LinkKnowledgeConceptsUseCase: Enlace de columnas y categorías a conceptos SKOS / OKF v0.2. |
+|  - LinkKnowledgeConceptsUseCase: Enlace de columnas y categorías a conceptos SKOS / OKF v0.3 (`concept_id`, `rdf_type`). |
 +-----------------------------------------------------------------------------------------------+
                                                 |
                                                 v
@@ -347,10 +353,10 @@ En cumplimiento del patrón Ports & Adapters y las directrices de `hexagonal-arc
        | (/dataset/<id>/datapackage.{json,yaml})| (/api/action/metadata_datapackage_show)    |
        v                                      v                                      v
 +-----------------------------------------------------------------------------------------------+
-|                       CANONICAL FRICTIONLESS DATAPACKAGE / OKF v0.2                           |
+|                       CANONICAL FRICTIONLESS DATAPACKAGE / OKF v0.3                           |
 |  - Dialecto Unificado: string, integer, number, boolean, date, datetime, object, array       |
 |  - Dimensiones: row_count/filas, columnas, fecha_minima, fecha_maxima, frecuencia_dias        |
-|  - Gobernanza: x-policy (zero_microdata, allow_all, deny)                                     |
+|  - Gobernanza ODRL 2.2/DPV: zero_microdata (min_group_size: 5), allow_all, deny             |
 |  - Ejecución Distribuida: lakequery spec { enabled, storage: {backend, bucket, key} }        |
 |  - Esquema Tabular: schema: { fields: [{name, type, title, description, unit}] }              |
 +-----------------------------------------------------------------------------------------------+
@@ -396,30 +402,28 @@ En cumplimiento del patrón Ports & Adapters y las directrices de `hexagonal-arc
 ```
 
 
-## 12. Ingesta As-Is y ODKF como Hub de Exportación (ADR 0013)
+## 12. Ingesta As-Is y ODKF como Hub de Traducción Biyectiva (ADR 0013, ADR 0033)
 
-El motor debe encontrar metadatos *tal y como están publicados* (sin depender del well-known) y convertirlos al modelo ODKF canónico, y desde ODKF exportar a otros estándares. Autoridad normativa: **ADR 0013**.
+El motor debe encontrar metadatos *tal y como están publicados* (sin depender del well-known), normalizarlos al modelo ODKF W3C YAML-LD canónico y traducir bijectivamente sin pérdida hacia estándares externos. Autoridad normativa: **ADR 0013** y **ADR 0033**.
 
-- **Vía conformante:** `/.well-known/datamesh.json` (ver §7) resuelve el tipo de backend y se delega en el puerto idiomático (`ckan`, `okf`, `git`, `dcat`).
-- **Vía as-is:** si no hay well-known, `AsIsIngestUseCase` recorre la cadena de sondeo (ADR 0013): `llms.txt`/`llms-full.txt`, `datapackage.json`/`.yaml`/`.yml` (parsers registrados en `UnifiedMetadataReaderPort`), `index.md` OKF y, en fallback, `package_show`/`status_show` de CKAN via capa anticorrupción (`HarvestCKANUseCase.ReconstructOKF`).
-- **Elevación a ODKF:** cada manifiesto intermedio (Capa 2 Información) se normaliza a `DataProduct` canónico (Capa 3 Conocimiento) con invariantes (título, tipo, dimensiones) en el límite del dominio.
-- **Exportación hub (dominio puro):** `core-go/domain/knowledge_export.go` serializa `DataProduct` a:
-  - CKAN/Frictionless DataPackage JSON (`ToCKANDataPackageJSON`, punta a puente `/dataset/<id>/datapackage.json` de ADR 0012).
-  - W3C DCAT-AP JSON-LD (`ToDCATJSON`, catalog de tipo `dcat`).
-  - Nuevos destinos = nuevo convertidor en dominio + (opcionalmente) nuevo `ManifestParserPort` para su re-ingesta.
-- **Puerto:** `Inbound.InteroperabilityServicePort` (ingestar, exportar CKAN, exportar DCAT); caso de uso de referencia: **CU-20** en `docs/reference/CASOS_DE_USO.md`.
+- **Vía conformante:** Sondea primero `/.well-known/okf.json` (y `/.well-known/datamesh.json` como respaldo de compatibilidad) para resolver el tipo de backend y delegar en el puerto idiomático (`ckan`, `okf`, `git`, `dcat`).
+- **Vía as-is:** si no hay well-known, `AsIsIngestUseCase` recorre la cadena de sondeo (ADR 0013): `llms.txt`/`llms-full.txt`, `datapackage.json`/`.yaml`/`.yml` (parsers registrados en `UnifiedMetadataReaderPort`), `index.md` OKF y, en fallback, `package_show`/`status_show` de CKAN via capa anticorrupción (`HarvestCKANUseCase`).
+- **Elevación a ODKF v0.3:** cada manifiesto intermedio (Capa 2 Información) se normaliza a `DataProduct` canónico (Capa 3 Conocimiento) preservando claves personalizadas inline y atributos no mapeados en `_extras.<namespace>`.
+- **Exportación y Traducción Biyectiva (`W3C + _extras`):** `open-knowledge-format/src/domain/knowledge_export.go` convierte `DataProduct` simétricamente entre `okf`, `dcat` (W3C DCAT v3 JSON-LD), `ckan`, `datapackage` (Frictionless v1/v2), `stac` y `schema-org`, expuesta mediante `DataMeshTranslateManifest` (C-ABI), `datamesh.translate` (Python), `translateManifest` / `translateManifestSync` (TypeScript) y `dm_translate` (R), además del puente CLI `--via` JSON-LD `stdin`/`stdout`.
+- **Puerto:** `TranslationServicePort` / `FormatTranslatorPort`; casos de uso de referencia: **CU-20** y **CU-35** en `docs/reference/CASOS_DE_USO.md`.
 
-## 13. Perímetro de Seguridad (ADR 0016)
+## 13. Perímetro de Seguridad (ADR 0016, ADR 0033)
 
-Autoridad normativa: **ADR 0016**. La capa de entrada (HTTP REST, proxy CORS y MCP, en Python y Go) opera bajo una política **default-deny** para SSRF, TLS y lectura local:
+Autoridad normativa: **ADR 0016** y **ADR 0033**. La capa de entrada (HTTP REST, proxy CORS y MCP, en Python, Node y Go) opera bajo una política **default-deny** para SSRF, TLS, esquemas URL (`OE6`), contención de rutas (`OE7`) y lectura local:
 
 | Superficie | Política | Aplica en |
 | --- | --- | --- |
-| Destinos de reenvío (`/proxy`, `read_resource`, fetch de `query_resource`) | Solo `http(s)`; se bloquean hosts que resuelven a loopback, RFC 1918, link-local, multicast, reservados o no especificados | `datamesh/net.py` (Python), `core-go/adapters/inbound/cli/security.go` (Go) |
+| Destinos de reenvío (`/proxy`, `read_resource`, fetch de `query_resource`, `openapi`) | Solo `http(s)` (`OE6`); se bloquean hosts que resuelven a loopback, RFC 1918, link-local (`169.254.169.254`), multicast, reservados o no especificados | `datamesh/net.py`, `bin/datamesh.js`, `open-knowledge-format/src/adapters/inbound/httpserver/` |
 | Verificación TLS | Estricta por defecto; fallback `CERT_NONE` solo con `DATAMESH_INSECURE_TLS=1` y solo ante errores de certificado | `datamesh.net.open_url` |
-| Referencias de recursos en MCP | Solo `http(s)` o tríadas canónicas; se rechazan rutas absolutas, `file://`, `..`, unidades Windows y UNC | `mcp_server.py`, `serve.go` |
+| Referencias de recursos en MCP | Solo `http(s)` o tríadas canónicas; se rechazan rutas absolutas, `file://`, `..`, unidades Windows y UNC | `mcp_server.py`, `httpserver/server.go` |
+| Contratos CLI y ZIP `#fragment` (`OE7`) | Ejecución vía `argv` discreto (`shell=False`, nunca `sh -c`); contención estricta dentro del bundle root; extracción ZIP acotada y resistente a Zip Slip | `domain.ExtractZIPMember`, `exec_contract`, `InteractUseCase` |
 | SQL con datos del operador | Literales e identificadores escapados (`sql_string_literal`, `sql_identifier`) | `sql_utils.py` en `usecases/query_resource.py`, `server.py`, `mcp_server.py` |
-| Serialización de configuración | `Config.Sanitized()` enmascara `token`, `secret`, `password`, `passwd`, `credential`, `api_key`, `apikey`, `client_secret` | `main.go` (`datamesh config`), `cshared/exports.go` (`DataMeshInit`) |
+| Serialización de configuración | `Config.Sanitized()` enmascara `token`, `secret`, `password`, `passwd`, `credential`, `api_key`, `apikey`, `client_secret` | `cmd/okf/main.go`, `cshared/exports.go` (`DataMeshInit`) |
 | Bind del servidor | `127.0.0.1` por defecto (Python y Go); `0.0.0.0` explícito | `server.run_server`, `datamesh serve --host` |
 
 **Variables de entorno de configuración (todas opt-in):**
@@ -429,47 +433,43 @@ Autoridad normativa: **ADR 0016**. La capa de entrada (HTTP REST, proxy CORS y M
 - `DATAMESH_PROXY_ALLOW_PRIVATE=1` — restaura destinos privados (federaciones de intranet).
 - `DATAMESH_CORS_ORIGIN=...` — origen CORS permitido (default `*`).
 
-## 14. Protocolo de Handshake, Identidad OpenSSH GitHub DID y Motor de Políticas Granulares (ADR 0026, ADR 0027)
+## 14. Protocolo de Handshake, Autenticidad `eddsa-jcs-2022` y Gobernanza ODRL 2.2 / DPV (ADR 0026, ADR 0027, ADR 0033)
 
-Autoridad normativa: **ADR 0026** y **ADR 0027**.
+Autoridad normativa: **ADR 0026**, **ADR 0027** y **ADR 0033**.
 
-### 14.1 Verificación de Identidad Descentralizada con OpenSSH
-- **Wire Format RFC 4253:** `core-go/domain/crypto.go` procesa llaves `ssh-ed25519` sin dependencias de C externas mediante `ParseOpenSSHEd25519PublicKey`.
-- **Esquema DID de GitHub:** `did:github:<usuario>` es validado sintácticamente y cotejado contra las claves públicas publicadas en `https://github.com/<usuario>.keys` (`MatchesGitHubSSHKey`, `VerifyGitHubDID`).
-- **Firmas Digitales de Desafío:** Verificación criptográfica con `VerifyEd25519Signature` sobre retos o nonces para autenticar sesiones activas y asignar nivel de confianza `machine-confirmed`.
+### 14.1 Verificación Ortogonal de Confianza (`trust_tier` vs. `authenticity_status`)
+- **Eje Epistémico (`trust_tier`):** Derivado exclusivamente de `verified[]` (`unverified`, `machine-confirmed`, `human-reviewed`) para preservar la consumibilidad de bundles Nivel 0.
+- **Eje Criptográfico (`authenticity_status` / TS `AuthenticityStatus`):** Evaluado en runtime vía **W3C `eddsa-jcs-2022`** (`unsigned`, `self-signed`, `trusted-signer`, `invalid`) sobre `SHA-256(RFC 8785 JCS(frontmatter \ signatures) + "\n" + body)`, soportando `did:key:z6Mk...` (multibase Base58BTC + `0xed01`), `did:github:<usuario>`, hex Ed25519 y OpenSSH `ssh-ed25519` (`ParseOpenSSHEd25519PublicKey`, `ParseDIDKeyEd25519`, `VerifyGitHubDID`). Nunca se persiste `verified: true` en `Signature`.
 
 ### 14.2 Protocolo de Handshake de Descubrimiento
-- **`GET /.well-known/datamesh.json`:** Descubrimiento de capacidades del servidor, esquemas de autenticación (`did:github`, `openssh`, `ed25519`) y endpoints.
-- **`POST /api/v1/handshake`:** Negociación dinámica. El cliente envía su identidad y recibe su `EffectivePolicyProfile` personalizado con el desglose de reglas que le aplican.
+- **`GET /.well-known/okf.json` (y `/.well-known/datamesh.json`):** Descubrimiento de capacidades del servidor (`schema_version: "0.3.0"`, `@context: "https://openknowledgeformat.org/ns/v0.3.jsonld"`), esquemas de autenticación y endpoints.
+- **`POST /api/v1/handshake`:** Negociación dinámica. El cliente envía su identidad verificable y recibe su `EffectivePolicyProfile` personalizado; la identidad jamás se deserializa desde JSON de consulta no confiable (`json:"-"`).
 - **Herramienta MCP `datamesh_handshake`:** Expone el handshake directamente a agentes de IA para inspección autónoma de permisos.
 
-### 14.3 Motor de Políticas Granulares y Vistas Virtuales Aseguradas
-- **`PolicyRule`:** Reglas estructuradas con `AppliesTo`, `AggregateOnly`, `HiddenColumns`, `HashedColumns`, `RowFilters` y `DenyAccess`.
-- **`EffectivePolicyProfile`:** Perfil resultante computado en Go Core (`ComputeEffectivePolicy`), desacoplado de copias físicas de datos.
-- **Enforcement en DuckDB:**
-  - `EXCLUDE (hidden_columns)`: Columnas restringidas excluidas del catálogo de la vista virtual.
-  - `REPLACE (sha256(CAST(col AS VARCHAR)) AS col)`: Columnas sensibles enmascaradas con hash criptográfico unidireccional.
-  - `WHERE <row_filters>`: Inyección transparente de restricciones de fecha o partición.
-  - Intercepción de consultas: Bloqueo inmediato de `SELECT *` para políticas `aggregate_only` y bloqueo ante consultas que invoquen columnas ocultas.
+### 14.3 Motor de Políticas W3C ODRL 2.2 / DPV y Vistas Virtuales Aseguradas (`OE3`)
+- **`PolicySpec` y `PolicyRule`:** Compila perfiles abreviados (`allow_all`, `zero_microdata` con **`min_group_size: 5`**, `deny`), `GranularPolicy` y documentos polimórficos W3C ODRL 2.2 / DPV (`odrl:Set|Offer|Agreement`, `dpv:KAnonymity`, `dpv:PersonalData`) en `EffectivePolicyProfile`.
+- **Evaluación por Acción (`EvaluateActionAccess`):** En `zero_microdata`, los llamantes no privilegiados (`public` / `unverified`) reciben rechazo *fail-closed* (`ErrPolicyViolation` / HTTP `403`) ante `odrl:read` crudo o SQL libre sin agrupar, autorizando únicamente contratos parametrizados marcados `odrl:aggregate` ($k \ge 5$).
+- **Enforcement en DuckDB:** `EXCLUDE (hidden_columns)`, `REPLACE (sha256(CAST(col AS VARCHAR)) AS col)`, `WHERE <row_filters>` e intercepción de `SELECT *` o columnas ocultas.
 
-## 15. Dependencia Normativa Upstream de Open Knowledge Format (OKF v0.2) y Arquitectura de Conectores (ADR 0028)
+## 15. Dependencia Normativa Upstream de Open Knowledge Format (OKF/ODKF v0.3) y Arquitectura de Conectores (ADR 0028, ADR 0033)
 
-Autoridad normativa: **ADR 0028** y [`open-knowledge-format/SPEC.md`](/home/andreschirinos/Proyectos/open-knowledge-format/SPEC.md).
+Autoridad normativa: **ADR 0028**, **ADR 0033** y [`open-knowledge-format/SPEC.md`](/home/andreschirinos/Proyectos/open-knowledge-format/SPEC.md).
 
 ### 15.1 Relación Jerárquica entre Especificación y Runtime
-- **`open-knowledge-format` (Upstream / Single Source of Truth):** Define la ontología del conocimiento, el contenedor universal, el meta-índice de estándares internacionales (W3C DCAT v3, Frictionless, W3C PROV-O, SKOS) y la gramática del DNS Soberano (`dataset.recurso@catalogo`).
-- **`datamesh-sdk` (Downstream Reference Runtime):** Implementa los puertos abstractos del estándar mediante adaptadores de infraestructura de alto rendimiento (DuckDB zero-copy, Apache Arrow streaming, Go Core C-ABI, extracción selectiva de ZIPs por HTTP Range y cliente Kademlia DHT).
+- **`open-knowledge-format` (Upstream / Single Source of Truth):** Define la ontología del conocimiento, el `@context` implícito W3C YAML-LD (`https://openknowledgeformat.org/ns/v0.3.jsonld`), el contenedor biyectivo `_extras`, las modalidades `ResourceNature`, la gobernanza W3C ODRL 2.2/DPV y la gramática del DNS Soberano (`dataset.recurso@catalogo`).
+- **`datamesh-sdk` (Downstream Reference Runtime):** Materializa los puertos abstractos del estándar en Python, TypeScript/WASM, R y Node CLI mediante DuckDB zero-copy, Go Core C-ABI (`libdatamesh.so` / `DataMeshTranslateManifest`), extracción selectiva de ZIPs (`OE7`) y despacho multimodal de contratos (`exec_contract`).
 
 ### 15.2 Catálogo de Conectores y Puertos Hexagonales
 
-| Puerto Normativo (OKF v0.2) | Adaptador Concreto (DataMesh SDK) | Función Arquitectónica |
+| Puerto Normativo (OKF v0.3) | Adaptador Concreto (DataMesh SDK) | Función Arquitectónica |
 | :--- | :--- | :--- |
 | **`StoragePort`** | `LocalFileAdapter`, `HttpRangeAdapter`, `S3StorageAdapter` | Lectura y escritura en sistemas de archivos locales, servidores HTTP con soporte RFC 7233 y almacenamiento de objetos S3/MinIO. |
-| **`StoragePort (Compuesto)`** | `ZipExtractorAdapter` (`extract_zip_tabular_resource`) | Extracción selectiva y resolución de fragment identifiers (`#subpath.parquet`) sin volcado total en memoria. |
-| **`CatalogResolverPort`** | `GitStaticCatalogAdapter`, `LocalDirCatalogAdapter`, `CKANCatalogAdapter`, `KademliaDHTAdapter` | Resolución concurrente de catálogos ultraligeros (`llms.txt`), directorios locales, portales CKAN gubernamentales y enrutamiento P2P. |
-| **`DataProductResolverPort`** | `ResolveDataProductUseCase`, `UnifiedMetadataReader` | Normalización agnóstica de manifiestos OKF Markdown/YAML, JSON Schema y Frictionless Data Packages. |
-| **`QueryEnginePort`** | `DuckDBQueryEngine`, `ArrowFlightSQLEngine` | Ejecución federada ANSI SQL y streaming distribuido de telemetría dinámica (`dcat:DataService`). |
-| **`TrustVerifierPort`** | `SSHKeyTrustAdapter`, `GitHubDIDVerifier`, `HashlibChecksumAdapter` | Verificación criptográfica de integridad SHA-256 y autenticidad soberana mediante claves OpenSSH / GitHub DID. |
+| **`StoragePort (Compuesto)`** | `ZipExtractorAdapter` (`extract_zip_tabular_resource`), `domain.ExtractZIPMember` | Extracción selectiva con protección Zip Slip (`OE7`) y límite de lectura para `#fragment`. |
+| **`CatalogResolverPort`** | `LLMSTxtCatalogFetcher`, `WellKnownResolverAdapter`, `CKANClientAdapter` | Resolución de catálogos bilingües `llms.txt`, sondeo `/.well-known/okf.json` -> `datamesh.json` y portales CKAN. |
+| **`DataProductResolverPort`** | `ResolveDataProductUseCase`, `UnifiedMetadataReader` | Normalización W3C YAML-LD de manifiestos OKF Markdown, JSON Schema y Frictionless Data Packages. |
+| **`QueryEnginePort` & `InteractionPort`** | `DuckDBQueryEngine`, `InMemTabularQueryEngine`, `GoCoreQueryEngine`, `exec_contract` | Ejecución ANSI SQL, despacho seguro `okf-cli` (`argv`, `shell=False`) y contratos HTTP/OpenAPI/SPARQL (`OE6`). |
+| **`FormatTranslatorPort`** | `DataMeshTranslateManifest` (C-ABI), `datamesh.translate`, `translateManifest`, `translateManifestSync`, `dm_translate` | Traducción biyectiva `W3C + _extras` entre `okf`, `dcat`, `ckan`, `datapackage`, `stac`, `schema-org` y plugins `--via`. |
+| **`TrustVerifierPort`** | `SSHKeyTrustAdapter`, `GitHubDIDVerifier`, `HashlibChecksumAdapter`, `VerifyConceptSignatures` | Verificación criptográfica `eddsa-jcs-2022` (Ed25519 / `did:key` / `ssh-ed25519` / `did:github`) -> `AuthenticityStatus`. |
 
 ### 15.3 Bundles de Validación FAIR Bolivianos
 El SDK incorpora 4 bundles canónicos en `examples/bundles/` como banco de pruebas empírico:
@@ -477,3 +477,13 @@ El SDK incorpora 4 bundles canónicos en `examples/bundles/` como banco de prueb
 2. **`cndc_despacho_electrico`:** Recurso dinámico `dcat:DataService` con telemetría horaria del SIN, linaje W3C PROV-O y consultas SQL analíticas.
 3. **`censo_2024_cartografia`:** Recurso compuesto en archivo ZIP con fragment identifiers RFC 3986 y lectura selectiva departamental.
 4. **`udabol_salud_syndicated`:** Sindicación multicatálogo Many-to-Many con co-referencia `owl:sameAs` y resolución de dirección soberana `dengue_2024.series_tiempo@udabol_salud`.
+
+## 16. Adopción Transversal de OKF/ODKF v0.3 en Bindings y Pasarelas (ADR 0033)
+
+| Capa / Lenguaje | Símbolos Públicos v0.3 | Capacidades Garantizadas |
+| :--- | :--- | :--- |
+| **C-ABI (`libdatamesh.so`)** | `DataMeshTranslateManifest` (junto a `DataMeshValidate`, `DataMeshDiffBundles`, `DataMeshAttestComputation`, etc.) | Traducción biyectiva `W3C + _extras` desde el binario puro Go sin CGO hacia Python y R. |
+| **Python (`datamesh`)** | `translate`, `exec_contract`, CLI `datamesh translate`, `datamesh exec`, MCP `okf_translate_manifest`, `okf_execute_contract` | Traducción nativa + C-ABI + `--via`; ejecución de contratos multimodales con validación ODRL `zero_microdata` (`min_group_size: 5`), `OE6` y `OE7`. |
+| **TypeScript / WASM** | `translateManifest`, `translateManifestSync`, `OKF_IMPLICIT_CONTEXT`, `AuthenticityStatus`, `ResourceNature` | Normalización CURIE W3C YAML-LD, traducción biyectiva vía WASM/TS, modalidades multimodales y tipado estricto de autenticidad. |
+| **R (`datamesh`)** | `dm_translate` | Puente C-ABI hacia `DataMeshTranslateManifest` con fallback puro en R (`jsonlite`), preservación `_extras` y sondeo `/.well-known/okf.json`. |
+| **Node CLI (`bin/datamesh.js`)** | `/.well-known/okf.json`, `okf_translate_manifest` en `/mcp` | Descubrimiento v0.3, proxy `/proxy` endurecido con `OE6` + guardia SSRF DNS/IP privada (`403`) y traducción MCP. |

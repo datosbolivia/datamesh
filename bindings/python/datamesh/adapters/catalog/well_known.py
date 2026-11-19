@@ -18,7 +18,7 @@ logger = logging.getLogger("datamesh.discovery.well_known")
 
 
 class WellKnownResolverAdapter(WellKnownResolverPort):
-    """Discovers catalog endpoints and auth requirements via /.well-known/datamesh.json or active probing."""
+    """Discovers catalog endpoints and auth requirements via /.well-known/okf.json (or legacy /.well-known/datamesh.json) and active probing."""
 
     def __init__(self, timeout: int = 5):
         self._timeout = timeout
@@ -29,15 +29,19 @@ class WellKnownResolverAdapter(WellKnownResolverPort):
         base_path = parsed.path.rstrip("/")
 
         candidate_urls = [
-            f"{origin}/.well-known/datamesh.json",
             f"{origin}/.well-known/okf.json",
+            f"{origin}/.well-known/datamesh.json",
         ]
         if base_path and base_path != "/":
-            candidate_urls.insert(0, f"{origin}{base_path}/.well-known/datamesh.json")
+            candidate_urls = [
+                f"{origin}{base_path}/.well-known/okf.json",
+                f"{origin}{base_path}/.well-known/datamesh.json",
+                *candidate_urls,
+            ]
 
         headers = {
             "Accept": "application/json",
-            "User-Agent": "datamesh-sdk/0.2.0 (WellKnownDiscovery)",
+            "User-Agent": "datamesh-sdk/0.3.0 (WellKnownDiscovery)",
         }
 
         # 1. Try explicit well-known URLs
@@ -101,7 +105,7 @@ class WellKnownResolverAdapter(WellKnownResolverPort):
                             parsed_origin = urllib.parse.urlparse(origin)
                             slug_name = (parsed_origin.netloc or site_title).lower().replace(".", "_").replace(" ", "_")
                             return WellKnownDiscovery(
-                                schema_version="0.2.2",
+                                schema_version="0.3.0",
                                 catalog=CatalogMetadata(
                                     name=slug_name,
                                     title=site_title,

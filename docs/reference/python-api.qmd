@@ -30,11 +30,21 @@ Filtra los datasets de los catálogos configurados según un término de búsque
 ---
 
 ### `datamesh.get(uri: str) -> Dict[str, Any]`
-Obtiene y parsea el manifiesto de un nodo de datos OKF v0.2.
+Obtiene y parsea el manifiesto W3C YAML-LD de un nodo de datos OKF/ODKF v0.3.
 
 - **Parámetros**:
   - `uri` *(str)*: URL o ruta local a un archivo `index.md` o nodo OKF.
-- **Retorno**: Diccionario que incluye `id`, `manifest` (con dimensiones y contratos) y `description`.
+- **Retorno**: Diccionario que incluye `id`, `manifest` (con dimensiones, contratos y `_extras`) y `description`.
+
+---
+
+### `datamesh.translate(content_or_path: str | Path, to: str = "dcat", from_format: str = "auto", via: Optional[str] = None) -> str`
+Traduce biyectivamente manifiestos entre `okf`, `dcat`, `ckan`, `datapackage`, `stac` y `schema-org` preservando atributos no mapeados en `_extras.<namespace>` y claves raíz inline (delega a `DataMeshTranslateManifest` o fallback puro Python; admite plugin `--via` vía `shell=False`).
+
+---
+
+### `datamesh.exec_contract(target: str, contract_name: str = "", params: Optional[Dict[str, str]] = None) -> Dict[str, Any]`
+Ejecuta un contrato declarativo multimodal (`okf-cli`, `owl-cli`, `openapi`, `http`, `sparql`) bajo gobernanza W3C ODRL 2.2 / DPV (`zero_microdata` con `min_group_size: 5`, bloqueando `odrl:read` no privilegiado y permitiendo `odrl:aggregate`), con contención `OE7` (`shell=False`) y validación `OE6` `http(s)`.
 
 ---
 

@@ -1,5 +1,10 @@
 # Registro de Ingeniería y Arquitectura (DataMesh SDK)
 
+## 2026-11-18
+- Sincronización normativa de `specificacion_knowledge.md`, `README.md`, `QUICKSTART.md`, `AGENTS.md` y `docs/reference/` con **OKF / ODKF v0.3** (`open-knowledge-format/SPEC.md` y diseño `okf-v0.3-codebase-audit-remediation.md`).
+- Creación del [**ADR 0033**](decisions/0033-okf-v03-w3c-yamlld-bijective-translation-odrl-and-contract-dispatch.md) documentando `@context` implícito W3C YAML-LD (`https://openknowledgeformat.org/ns/v0.3.jsonld`), traducción biyectiva `W3C + _extras`, gobernanza W3C ODRL 2.2 / DPV `zero_microdata` (`min_group_size: 5`), ejes ortogonales `trust_tier` vs. `authenticity_status` (`eddsa-jcs-2022` con RFC 8785 JCS + Ed25519 / `did:key`) y despacho multimodal de contratos (`okf-cli` / `openapi`).
+- Documentación de los símbolos públicos v0.3 bloqueados en Python (`translate`, `exec_contract`, CLI `datamesh translate`, `datamesh exec`), MCP (`okf_translate_manifest`, `okf_execute_contract`), C-ABI (`DataMeshTranslateManifest`), TypeScript (`translateManifest`, `translateManifestSync`, `OKF_IMPLICIT_CONTEXT`, `AuthenticityStatus`, `ResourceNature`) y R (`dm_translate`).
+
 ## 2026-11-05
 - Sincronización de los bindings Python (`bindings/python/datamesh`) y TypeScript (`bindings/typescript/src/index.ts`) con el Core Go `v0.2.2-rc.1` de `open-knowledge-format`.
 - Incorporación del motor de resolución de correspondencias semánticas `ValueLabel -> Concept -> SKOS` (`ValueLabelConceptEntry`, `ConceptNodeSKOS`, `ConceptCorrespondence`, `resolve_concept_correspondences`, `generate_cross_dataset_join_sql`) conectado vía C-ABI (`GoCoreBridge`) con fallback nativo en Python y TypeScript.

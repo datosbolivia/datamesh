@@ -13,6 +13,7 @@ from typing import Any, Dict, Optional
 
 import datamesh as dm
 from datamesh.adapters.engine.sql_utils import read_expression
+from datamesh.domain.errors import PolicyViolationError
 from datamesh.net import open_url, validate_proxy_url
 
 DEFAULT_CORS_ORIGIN = os.environ.get("DATAMESH_CORS_ORIGIN", "*")
@@ -167,7 +168,7 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
                 "pong": True,
                 "service": "datamesh-server",
                 "runtime": "python",
-                "version": "0.3.0.dev2",
+                "version": "0.3.0",
                 "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             }
             self.wfile.write(json.dumps(resp).encode("utf-8"))
@@ -184,8 +185,8 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
             info = {
                 "schema_version": "0.3.0",
                 "service": "datamesh-server",
-                "version": "0.3.0.dev2",
-                "protocol": "OKF/ODKF v0.2",
+                "version": "0.3.0",
+                "protocol": "OKF/ODKF v0.3",
                 "catalog": {
                     "name": "datamesh_sovereign_node",
                     "title": "DataMesh Sovereign Node",
@@ -367,6 +368,12 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
                 self._send_cors_headers()
                 self.end_headers()
                 self.wfile.write(json.dumps(res, default=str).encode("utf-8"))
+            except PolicyViolationError as e:
+                self.send_response(403)
+                self.send_header("Content-Type", "application/json")
+                self._send_cors_headers()
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
             except Exception as e:
                 self.send_response(500)
                 self.send_header("Content-Type", "application/json")
@@ -439,6 +446,12 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
                 self._send_cors_headers()
                 self.end_headers()
                 self.wfile.write(json.dumps(res, default=str).encode("utf-8"))
+            except PolicyViolationError as e:
+                self.send_response(403)
+                self.send_header("Content-Type", "application/json")
+                self._send_cors_headers()
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
             except Exception as e:
                 self.send_response(500)
                 self.send_header("Content-Type", "application/json")

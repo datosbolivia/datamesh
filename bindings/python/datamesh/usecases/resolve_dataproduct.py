@@ -9,6 +9,8 @@ from typing import Any, Callable, Dict, List, Optional
 
 from datamesh.adapters.go_bridge import GoCoreBridge
 from datamesh.adapters.web import fetch_text
+from datamesh.domain.crypto import derive_trust_tier, evaluate_authenticity_status
+from datamesh.domain.w3c import OKF_IMPLICIT_CONTEXT, normalize_w3c_frontmatter, split_concept_document
 
 try:
     import yaml
@@ -107,9 +109,14 @@ def synthesize_contract_markdown(
                     else:
                         label_desc = f_title or f_desc or "—"
 
-                    concept = str(f.get("concept") or f.get("rdfType") or "").strip()
+                    concept = str(
+                        f.get("concept_id") or f.get("concept") or f.get("rdf_type") or f.get("rdfType") or ""
+                    ).strip()
                     if not concept and f_name.lower() in sem_field_map:
-                        concept = str(sem_field_map[f_name.lower()].get("concept_ref") or "").strip()
+                        sf_entry = sem_field_map[f_name.lower()]
+                        concept = str(
+                            sf_entry.get("concept_id") or sf_entry.get("concept_ref") or sf_entry.get("rdf_type") or ""
+                        ).strip()
                     if not concept:
                         concept = "—"
 
@@ -361,6 +368,10 @@ class ResolveDataProductUseCase:
 
     def _resolve_slug_or_triad_uri(self, uri: str) -> str:
         clean = (uri or "").strip()
+        if os.path.isdir(clean):
+            idx_md = Path(clean) / "index.md"
+            if idx_md.is_file():
+                return str(idx_md)
         if not clean or clean.startswith(("http://", "https://", "file://")) or os.path.exists(clean):
             return clean
 
@@ -423,33 +434,72 @@ class ResolveDataProductUseCase:
 
         go_result = self._bridge.call("DataMeshResolveDataProduct", actual_uri)
         if go_result and isinstance(go_result, dict):
-            manifest = go_result.get("manifest") or {}
+            raw_c = str(go_result.get("raw_content") or "")
+            if not raw_c and os.path.isfile(actual_uri):
+                try:
+                    raw_c = Path(actual_uri).read_text(encoding="utf-8")
+                except OSError:
+                    raw_c = ""
+
+            manifest = normalize_w3c_frontmatter(go_result.get("manifest") or {})
+            if raw_c and yaml is not None:
+                fm_text, _, has_fm = split_concept_document(raw_c)
+                if has_fm and fm_text.strip():
+                    try:
+                        parsed_fm = yaml.safe_load(fm_text)
+                        if isinstance(parsed_fm, dict):
+                            raw_contracts = parsed_fm.get("contracts")
+                            go_contracts = manifest.get("contracts")
+                            if isinstance(raw_contracts, list) and isinstance(go_contracts, list):
+                                for idx, rc in enumerate(raw_contracts):
+                                    if idx < len(go_contracts) and isinstance(rc, dict) and isinstance(go_contracts[idx], dict):
+                                        if rc.get("name") and not go_contracts[idx].get("name"):
+                                            go_contracts[idx]["name"] = rc["name"]
+                            if "signatures" not in manifest and isinstance(parsed_fm.get("signatures"), list):
+                                manifest["signatures"] = parsed_fm["signatures"]
+                            if "verified" not in manifest and parsed_fm.get("verified") is not None:
+                                manifest["verified"] = parsed_fm["verified"]
+                    except Exception:
+                        pass
+
+            go_result["manifest"] = manifest
             if not go_result.get("title") and manifest.get("title"):
                 go_result["title"] = manifest["title"]
+            go_result.setdefault("context", OKF_IMPLICIT_CONTEXT)
+            go_result["trust_tier"] = derive_trust_tier(manifest) if "trust_tier" not in go_result else go_result["trust_tier"]
+            if "authenticity_status" not in go_result:
+                if raw_c:
+                    auth_status, _ = evaluate_authenticity_status(raw_c, manifest.get("signatures"))
+                    go_result["authenticity_status"] = auth_status
+                else:
+                    go_result["authenticity_status"] = "unsigned"
             return go_result
 
         content = fetch_text(actual_uri, timeout=5)
         raw_content = content
 
-        parts = content.split("---", 2)
-        if len(parts) < 3:
-            raise ValueError("No YAML frontmatter found in node markdown")
-
-        frontmatter = parts[1]
-        body = strip_ojs_blocks(parts[2].strip())
+        frontmatter, raw_body, has_fm = split_concept_document(content)
+        if not has_fm:
+            parts = content.split("---", 2)
+            if len(parts) < 3:
+                raise ValueError("No YAML frontmatter found in node markdown")
+            frontmatter = parts[1]
+            raw_body = parts[2]
+        body = strip_ojs_blocks(raw_body.strip())
 
         manifest: Dict[str, Any] = {"dimensions": [], "contracts": []}
         try:
             parsed_yaml = yaml.safe_load(frontmatter) if yaml is not None else None
             if isinstance(parsed_yaml, dict):
-                manifest.update(parsed_yaml)
+                norm_yaml = normalize_w3c_frontmatter(parsed_yaml)
+                manifest.update(norm_yaml)
                 if "dimensions" not in manifest or not manifest["dimensions"]:
-                    dom = parsed_yaml.get("domain") or parsed_yaml.get("dominio")
+                    dom = norm_yaml.get("domain") or norm_yaml.get("dominio")
                     manifest["dimensions"] = [dom] if dom else ["core"]
                 if "contracts" not in manifest:
                     manifest["contracts"] = []
-                if "title" not in manifest and "id" in parsed_yaml:
-                    manifest["title"] = str(parsed_yaml["id"])
+                if "title" not in manifest and "id" in norm_yaml:
+                    manifest["title"] = str(norm_yaml["id"])
         except Exception:
             for line in frontmatter.splitlines():
                 line_str = line.strip()
@@ -477,9 +527,10 @@ class ResolveDataProductUseCase:
             ref_clean = ref_str.strip()
             if ref_clean.startswith(("http://", "https://", "file://")):
                 return ref_clean
+            clean_rel = ref_clean[2:] if ref_clean.startswith("./") else ref_clean
             if actual_uri.startswith(("http://", "https://")):
-                return urllib.parse.urljoin(base_dir.rstrip("/") + "/", ref_clean.lstrip("./"))
-            return str(Path(base_dir) / ref_clean.lstrip("./"))
+                return urllib.parse.urljoin(base_dir.rstrip("/") + "/", clean_rel)
+            return str(Path(base_dir) / clean_rel)
 
         candidate_dp_files: List[str] = []
         for c in manifest.get("contracts") or []:
@@ -534,13 +585,17 @@ class ResolveDataProductUseCase:
                 except Exception:
                     pass
 
+        auth_status, _ = evaluate_authenticity_status(raw_content, manifest.get("signatures"))
         dp_dict: Dict[str, Any] = {
             "id": actual_uri,
             "title": manifest.get("title", ""),
+            "context": OKF_IMPLICIT_CONTEXT,
             "manifest": manifest,
             "description": body,
             "resources": resources,
             "raw_content": raw_content,
+            "trust_tier": derive_trust_tier(manifest),
+            "authenticity_status": auth_status,
         }
 
         synth_md = synthesize_contract_markdown(dp_dict, raw_openapis=raw_openapis)

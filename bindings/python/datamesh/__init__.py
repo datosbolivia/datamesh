@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional, Union
 from pathlib import Path
 from datamesh.core import DataMeshRuntime
 
-__version__ = "0.3.0.dev2"
+__version__ = "0.3.0"
 
 _runtime = DataMeshRuntime()
 
@@ -143,8 +143,25 @@ def attest_computation(
     return _runtime.attest_computation(concept_path, actual_sql, actual_result)
 
 def discover_endpoint(target_url: str) -> Optional[WellKnownDiscovery]:
-    """Discover catalog metadata, capabilities, and auth specifications via /.well-known/datamesh.json or active probing."""
+    """Discover catalog metadata, capabilities, and auth specifications via /.well-known/okf.json or /.well-known/datamesh.json."""
     return _runtime.discover_endpoint(target_url)
+
+def translate(
+    content_or_path: Union[str, Path],
+    to: str = "dcat",
+    from_format: str = "auto",
+    via: Optional[str] = None,
+) -> str:
+    """Bijectively translate a manifest between OKF W3C + _extras and DCAT, CKAN, DataPackage, STAC, or Schema.org."""
+    return _runtime.translate(content_or_path, to=to, from_format=from_format, via=via)
+
+def exec_contract(
+    target: str,
+    contract_name: str = "",
+    params: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """Execute a governed multimodal contract (okf-cli/owl-cli/openapi/http/sparql) under W3C ODRL 2.2 / DPV policy."""
+    return _runtime.exec_contract(target, contract_name=contract_name, params=params)
 
 def harvest_ckan(
     ckan_url: str,
@@ -361,6 +378,8 @@ __all__ = [
     "diff_bundles",
     "attest_computation",
     "harvest_ckan",
+    "translate",
+    "exec_contract",
     "lineage",
     "get_lineage",
     "create_datapackage",

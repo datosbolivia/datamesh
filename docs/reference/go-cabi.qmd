@@ -3,7 +3,7 @@ title: "Referencia: Go Core C-ABI"
 subtitle: "Interfaz Binaria de Aplicación en C (libdatamesh.so)"
 ---
 
-El archivo `core-go/adapters/inbound/cshared/exports.go` expone funciones con convención de llamada C (`//export`) para permitir la integración con lenguajes como Python, R, C/C++, Rust y Zig.
+El archivo `open-knowledge-format/src/adapters/inbound/cshared/exports.go` expone funciones con convención de llamada C (`//export`) para permitir la integración con lenguajes como Python, R, C/C++, Rust y Zig.
 
 ## Funciones Exportadas
 
@@ -34,7 +34,12 @@ Filtra entradas del catálogo directamente en memoria en el runtime de Go y reto
 ---
 
 ### `DataMeshResolveDataProduct(uri *C.char) *C.char`
-Parsea y valida un nodo OKF v0.2, retornando el objeto DataProduct en JSON.
+Parsea y valida un nodo OKF/ODKF v0.3, retornando el objeto `DataProduct` en JSON (incluyendo `_extras` y campos normalizados W3C YAML-LD).
+
+---
+
+### `DataMeshTranslateManifest(contentStr *C.char, sourceFormat *C.char, targetFormat *C.char) *C.char`
+Traduce biyectivamente un manifiesto entre `okf`, `dcat`, `ckan`, `datapackage`, `stac` y `schema-org` preservando atributos no mapeados en `_extras` (`W3C + _extras`).
 
 ---
 

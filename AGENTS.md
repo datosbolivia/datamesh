@@ -1,6 +1,6 @@
 # Reglas e Instrucciones para Agentes de IA (AGENTS.md)
 
-Este repositorio (`datamesh-sdk`) implementa la infraestructura base del Formato de Conocimiento Abierto Federado Orientado a Datos (OKF / ODKF v0.2), su arquitectura hexagonal en Python y su fachada unificada de 1 línea estilo Pandas / DuckDB.
+Este repositorio (`datamesh-sdk`) implementa la infraestructura base del Formato de Conocimiento Abierto Federado Orientado a Datos (OKF / ODKF v0.3), su arquitectura hexagonal en Python y su fachada unificada de 1 línea estilo Pandas / DuckDB.
 
 ---
 
@@ -10,7 +10,7 @@ Cualquier cambio, adición de código, caso de uso o refactorización DEBE actua
 
 - **Sin código huérfano:** Cada puerto, caso de uso y adaptador debe estar documentado en [`docs/reference/CASOS_DE_USO.md`](docs/reference/CASOS_DE_USO.md) y [`docs/reference/ARQUITECTURA.md`](docs/reference/ARQUITECTURA.md).
 - **Registro de Decisiones Arquitectónicas (ADRs):** Decisiones de diseño no triviales (nuevas dependencias, cambios de protocolo criptográfico, adición de contratos sintácticos) deben documentarse formalmente como un ADR en [`docs/decisions/`](docs/decisions/) siguiendo la plantilla de `documentation-and-adrs`.
-- **Sincronización con la Especificación:** [`specificacion_knowledge.md`](specificacion_knowledge.md) es la fuente única de verdad normativa para OKF v0.2. Cualquier discrepancia técnica entre el código y la especificación es un error crítico.
+- **Sincronización con la Especificación:** [`specificacion_knowledge.md`](specificacion_knowledge.md) es la fuente única de verdad normativa local sincronizada con `open-knowledge-format/SPEC.md` (OKF/ODKF v0.3) y el [ADR 0033](docs/decisions/0033-okf-v03-w3c-yamlld-bijective-translation-odrl-and-contract-dispatch.md). Cualquier discrepancia técnica entre el código y la especificación es un error crítico.
 
 ---
 
@@ -24,7 +24,7 @@ Para garantizar la coherencia arquitectónica y metodológica, los agentes deben
 | **`hexagonal-architecture`**          | `.agents/skills/hexagonal-architecture`          | Aislamiento estricto de capas: Dominio → Puertos → Casos de Uso → Adaptadores. Cero acoplamiento de infraestructura en el núcleo.                                                     |
 | **`domain-driven-design`**            | `.agents/skills/domain-driven-design`            | Modelo unificado alrededor del lenguaje ubicuo, Bounded Contexts (Bundle, Semantic Catalog, Syntactic Contracts, Cryptographic Trust, Federated Registry) y Value Objects inmutables. |
 | **`keep-it-simple`**                  | `.agents/skills/keep-it-simple`                  | Máxima simplicidad (KISS). Fachada de biblioteca de 1 línea (`import datamesh as dm; df = dm.read(...)`). Cero abstracciones especulativas innecesarias.                              |
-| **`okf-knowledge-base`**              | `.agents/skills/okf-knowledge-base`              | Cumplimiento normativo del estándar OKF/ODKF v0.2 (PE1-PE5, OE1-OE5, metadata YAML, interoperabilidad semántica SKOS/Wikidata).                                                       |
+| **`okf-knowledge-base`**              | `.agents/skills/okf-knowledge-base`              | Cumplimiento normativo del estándar OKF/ODKF v0.3 (`PE1-PE5`, `OE1-OE7`, YAML-LD `@context` implícito, traducción biyectiva `W3C + _extras`, gobernanza W3C ODRL 2.2/DPV). |
 | **`python-code-style`**               | `.agents/skills/python-code-style`               | Tipado estricto Python 3.10+ (`from __future__ import annotations`), dataclasses inmutables (`frozen=True`), manejo de errores explícito, pruebas con `pytest`.                       |
 | **`python-testing-patterns`**         | `.agents/skills/python-testing-patterns`         | Patrones avanzados de pruebas en Pytest (fixtures, mocks para I/O/Kaggle, invariantes de Value Objects, parametrización).                                                             |
 | **`security-review`**                 | `.agents/skills/security-review`                 | Auditoría de seguridad de código, protección contra path traversal, inyección YAML, validación criptográfica y manejo seguro de tokens.                                               |
@@ -35,15 +35,15 @@ Para garantizar la coherencia arquitectónica y metodológica, los agentes deben
 | **`ponytail-audit`**                  | `.agents/skills/ponytail-audit`                  | Auditoría de calidad de todo el repo (bugs, seguridad, escala, tests faltantes, bloat) priorizada en inglés simple. Informe one-shot, no cambia código.                                |
 | **`ponytail-review`**                 | `.agents/skills/ponytail-review`                 | Revisión de calidad de un cambio (diff/commit/PR): corrección, seguridad, escala, tests, rendimiento y lean. Informe one-shot, no cambia código.                                       |
 | **`reference-integrity-tests`**       | `.agents/skills/reference-integrity-tests`       | Verifica que la API documentada existe de verdad: símbolos de `datamesh.__all__`, API pública y subcomandos CLI resolvibles. Contrato contra roturas en `docs/reference/`.               |
-| **`technical-reference-comments`**    | `.agents/skills/technical-reference-comments`    | Docstrings y comentarios en archivo como referencia técnica canónica del SDK, sincronizados con `docs/reference/` y las cláusulas normativas OKF/ODKF (PE1-PE5, OE1-OE5, ADRs).       |
+| **`technical-reference-comments`**    | `.agents/skills/technical-reference-comments`    | Docstrings y comentarios en archivo como referencia técnica canónica del SDK, sincronizados con `docs/reference/` y las cláusulas normativas OKF/ODKF (PE1-PE5, OE1-OE7, ADRs).       |
 
 ---
 
 ## 3. Protocolo de Verificación Antes de Finalizar Cambios
 
 1. **Atomicidad:** Un archivo por clase/responsabilidad.
-2. **Pruebas Automatizadas:** Ejecutar `pytest bindings/python/tests` asegurando 100% de éxito.
-3. **Firma y Confianza:** Todo bundle generado o verificado debe respetar las políticas de integridad SHA-256 y verificación de autoría criptográfica SSH contra listas blancas y GitHub `.keys`.
+2. **Pruebas Automatizadas:** Ejecutar `pytest bindings/python/tests` (incluida `test_reference_integrity.py`) asegurando 100% de éxito.
+3. **Firma y Confianza:** Todo bundle generado o verificado debe respetar las políticas de integridad SHA-256, verificación criptográfica `eddsa-jcs-2022` (RFC 8785 JCS + Ed25519 / `did:key` / `ssh-ed25519` / `did:github`) manteniendo `authenticity_status` ortogonal a `trust_tier`, y gobernanza W3C ODRL 2.2 / DPV (`zero_microdata` con `min_group_size: 5`).
 4. **Documentación:** Actualizar diagramas, tablas de contratos y registros de decisiones en `docs/`.
 
 ---

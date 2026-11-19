@@ -35,7 +35,8 @@ class SemanticAlignmentUseCase:
             for f in fields:
                 if not isinstance(f, dict):
                     continue
-                concept = f.get("concept") or f.get("concept_ref")
+                concept = f.get("concept_id") or f.get("concept") or f.get("concept_ref")
+                rdf_type = f.get("rdf_type") or f.get("rdfType")
                 unit = f.get("unit")
                 agg_behavior = f.get("aggregation_behavior")
                 value_map = f.get("value_mapping") or f.get("categories") or {}
@@ -47,14 +48,14 @@ class SemanticAlignmentUseCase:
                     elif isinstance(vl, ValueLabelConceptEntry):
                         vls.append(vl)
 
-                if concept or value_map or vls or unit or agg_behavior:
+                if concept or rdf_type or value_map or vls or unit or agg_behavior:
                     clean_vmap: Dict[str, str] = {}
                     if isinstance(value_map, dict):
                         clean_vmap = {str(k): str(v) for k, v in value_map.items()}
                     elif isinstance(value_map, list):
                         for item in value_map:
                             if isinstance(item, dict) and "value" in item:
-                                c_id = item.get("concept") or item.get("id") or concept
+                                c_id = item.get("concept_id") or item.get("concept") or item.get("id") or concept
                                 if c_id:
                                     clean_vmap[str(item["value"])] = str(c_id)
                     mappings.append(SemanticFieldMapping(
@@ -64,6 +65,8 @@ class SemanticAlignmentUseCase:
                         aggregation_behavior=agg_behavior,
                         value_mapping=clean_vmap,
                         value_labels=tuple(vls),
+                        concept_id=concept,
+                        rdf_type=rdf_type,
                     ))
         return mappings
 

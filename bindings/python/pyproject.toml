@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "datamesh-sdk"
-version = "0.3.0.dev2"
-description = "DataMesh Sovereign SDK (OKF v0.2, DuckDB SQL, Multi-Catalog & MCP)"
+version = "0.3.0"
+description = "DataMesh Sovereign SDK (OKF/ODKF v0.3, DuckDB SQL, Multi-Catalog & MCP)"
 readme = "README.md"
 requires-python = ">=3.9"
 license = {text = "MIT"}

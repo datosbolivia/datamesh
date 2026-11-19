@@ -46,7 +46,7 @@ Para validar versiones con usuarios, investigadores y sistemas autónomos antes 
 ### Instalación de Versiones de Prueba
 - **Instalación desde Git tag:**
   ```bash
-  pip install git+https://github.com/datosbolivia/datamesh-sdk.git@v0.2.1-rc.1
+  pip install git+https://github.com/datosbolivia/datamesh-sdk.git@v0.3.0-rc.1
   ```
 - **Instalación desde PyPI (con bandera de pre-release):**
   ```bash

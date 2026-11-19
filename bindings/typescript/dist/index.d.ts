@@ -1,3 +1,6 @@
+export declare const OKF_IMPLICIT_CONTEXT = "https://openknowledgeformat.org/ns/v0.3.jsonld";
+export type AuthenticityStatus = "unsigned" | "self-signed" | "trusted-signer" | "invalid";
+export type ResourceNature = "tabular" | "multidimensional" | "geospatial" | "document" | "graph" | "service_api" | "model";
 export interface ResourceTriad {
     catalog?: string;
     dataset: string;
@@ -36,10 +39,64 @@ export interface ConceptCorrespondence {
 export interface PolicySpec {
     type?: string;
     profile?: string;
+    min_group_size?: number;
     path?: string;
     ref?: string;
     rules?: Array<Record<string, any>>;
     inline?: Record<string, any>;
+}
+export interface PolicyEvaluationResult {
+    allowed: boolean;
+    policy: string;
+    reason?: string;
+    aggregate_only: boolean;
+    min_group_size: number;
+    requires_signature?: boolean;
+}
+export declare class PolicyViolationError extends Error {
+    readonly code: string;
+    readonly policy: string;
+    constructor(message: string, policy?: string, code?: string);
+}
+export interface SemanticFieldMapping {
+    field_name: string;
+    concept_id?: string;
+    concept_ref?: string;
+    rdf_type?: string;
+    unit?: string;
+    aggregation_behavior?: string;
+    value_mapping?: Record<string, string>;
+    value_labels?: ValueLabelConceptEntry[];
+}
+export interface Signature {
+    signer?: string;
+    scheme?: string;
+    public_key?: string;
+    key_id?: string;
+    algorithm?: string;
+    signature: string;
+    signed_at?: string;
+}
+export interface WellKnownDiscovery {
+    schema_version?: string;
+    "@context"?: string;
+    catalog?: {
+        name?: string;
+        title?: string;
+        description?: string;
+        type?: string;
+        catalog_url?: string;
+        api_endpoint?: string;
+        version?: string;
+        maintainer?: string;
+    };
+    auth?: {
+        type?: string;
+        required?: boolean;
+        [key: string]: any;
+    };
+    capabilities?: Record<string, boolean>;
+    [key: string]: any;
 }
 export interface AttestationVerdict {
     verdict: "verified" | "refuted" | "error";
@@ -123,10 +180,29 @@ export interface DataPackage {
     quality?: QualityProfile;
     resources: DataResource[];
 }
+export interface CLIInputParam {
+    name: string;
+    flag?: string;
+    position?: number;
+    type?: string;
+    concept?: string;
+    required?: boolean;
+    description?: string;
+}
+export interface CLIOutputSpec {
+    format?: string;
+    concept?: string;
+    description?: string;
+}
 export interface Contract {
     type: string;
     path?: string;
     ref?: string;
+    binary?: string;
+    subcommand?: string;
+    action?: string;
+    inputs?: Array<CLIInputParam | Record<string, any>>;
+    outputs?: CLIOutputSpec | Record<string, any>;
     inline?: Record<string, any>;
 }
 export interface EpistemicActor {
@@ -141,11 +217,32 @@ export interface EpistemicActor {
 export interface Manifest {
     type: string;
     title: string;
+    description?: string;
+    resource?: string;
+    license?: string;
+    tags?: string[];
     dimensions: string[];
-    nature?: "structured" | "semi-structured" | "unstructured" | string;
-    status?: "draft" | "stable" | "verified" | "refuted" | "deprecated" | string;
+    skos?: string[];
+    exact_match?: string[];
+    close_match?: string[];
+    broader?: string[];
+    nature?: ResourceNature | string;
+    status?: "draft" | "proposed" | "active" | "stable" | "verified" | "refuted" | "deprecated" | "retired" | "superseded" | string;
     supersedes?: string;
+    superseded_by?: string;
+    stale_after?: string;
+    sources?: any[];
+    relations?: Array<Record<string, any>>;
+    generated?: Record<string, any>;
+    verified?: Array<Record<string, any>>;
+    freshness?: Record<string, any>;
     contracts?: Contract[];
+    policy?: string | PolicySpec | Record<string, any>;
+    policies?: PolicySpec[];
+    semantic_fields?: SemanticFieldMapping[];
+    spatial?: SpatialCoverage;
+    temporal?: TemporalCoverage;
+    quality?: QualityProfile;
     lineage: {
         sources?: string[];
         version: string;
@@ -153,15 +250,22 @@ export interface Manifest {
         ref?: string;
         emitter?: EpistemicActor;
         attester?: EpistemicActor;
+        transformations?: Array<Record<string, any>>;
     };
     emitter?: EpistemicActor;
     attester?: EpistemicActor;
+    signatures?: Signature[];
+    authenticity_status?: AuthenticityStatus;
+    _extras?: Record<string, Record<string, any>>;
+    custom_fields?: Record<string, any>;
 }
 export interface DataProduct {
     id: string;
     manifest: Manifest;
     description: string;
+    resources?: DataResource[];
     raw_content?: string;
+    _extras?: Record<string, Record<string, any>>;
 }
 export interface ValidationIssue {
     code: string;
@@ -186,6 +290,8 @@ export interface QueryRequest {
     limit?: number;
     offset?: number;
     proxy_url?: string;
+    policy?: string | PolicySpec | Record<string, any>;
+    policies?: PolicySpec[];
 }
 export interface QueryResult {
     columns: string[];
@@ -198,9 +304,13 @@ export type ExecutionEngine = "duckdb" | "in-memory" | "hyparquet";
 export interface DatasetContext {
     dataset?: string;
     slug?: string;
+    policy?: string | PolicySpec | Record<string, any>;
+    policies?: PolicySpec[];
+    manifest?: Manifest;
     resources?: Array<{
         name?: string;
         path?: string;
+        policy?: string | PolicySpec | Record<string, any>;
         [key: string]: any;
     }>;
 }
@@ -216,9 +326,11 @@ export interface DataMeshClientOptions {
     }>;
 }
 /**
- * Standard sovereign endpoints for OKF / ODKF v0.2 catalogs and portals.
+ * Standard sovereign endpoints for OKF / ODKF v0.3 catalogs and portals.
  */
 export declare const CANONICAL_ENDPOINTS: {
+    readonly WELL_KNOWN_OKF: "/.well-known/okf.json";
+    readonly WELL_KNOWN_DATAMESH: "/.well-known/datamesh.json";
     readonly LLMS_TXT: "/llms.txt";
     readonly LLM_TXT: "/llm.txt";
     readonly LLMS_FULL_TXT: "/llms-full.txt";
@@ -269,9 +381,66 @@ export declare function normalizeResourceUrl(url: string): string;
  */
 export declare function normalizeManifestResources(rawResources: any[]): DataResource[];
 /**
+ * Enforces OE6 (§14.5): remote URI references MUST use http:// or https://
+ * (or sovereign okf:// / odkf:// / datamesh:// triads when allowSovereignTriad is true),
+ * rejecting file://, ftp://, gopher://, javascript:, and data: URIs.
+ */
+export declare function validateRemoteUrlScheme(rawRef: string, options?: {
+    allowSovereignTriad?: boolean;
+}): {
+    hasExplicitScheme: boolean;
+    scheme?: string;
+};
+/**
+ * Splits a UTF-8 OKF Markdown document into YAML frontmatter and Markdown body.
+ * Only a standalone '---' on line 1 opens frontmatter so body horizontal rules do not corrupt splits.
+ */
+export declare function splitConceptDocument(rawContent: string): {
+    frontmatter: string;
+    body: string;
+    hasFrontmatter: boolean;
+};
+/**
+ * Parses a YAML block (frontmatter or datapackage.yaml) into nested JS objects/arrays.
+ */
+export declare function parseYamlDocument(yamlText: string): Record<string, any>;
+/**
+ * Serializes a plain JS object into clean YAML suitable for OKF YAML-LD frontmatter.
+ */
+export declare function serializeYamlDocument(obj: Record<string, any>, indentLevel?: number): string;
+/**
+ * Normalizes explicit W3C YAML-LD CURIE/IRI keys (@type, dcat:*, dcterms:title,
+ * dcterms:description, dcterms:license, prov:wasDerivedFrom, odrl:hasPolicy,
+ * dqv:hasQualityMeasurement) and deprecated v0.2 aliases into canonical OKF v0.3 fields.
+ */
+export declare function normalizeW3CFrontmatter(raw: Record<string, any>): Record<string, any>;
+/**
+ * Enforces OE3 (§14.5): W3C ODRL 2.2 / DPV zero_microdata (min_group_size: 5).
+ * Blocks unprivileged raw row reads (odrl:read) and unaggregated/unsafe SQL fail-closed.
+ */
+export declare function evaluatePolicyAccess(policy: string | PolicySpec | Record<string, any> | undefined | null, sqlQuery?: string, options?: {
+    policies?: PolicySpec[];
+    action?: "odrl:read" | "odrl:aggregate" | string;
+    callerRole?: string;
+    authenticityStatus?: AuthenticityStatus;
+}): PolicyEvaluationResult;
+/**
+ * Synchronously performs bijective metadata manifest translation across
+ * `okf`, `dcat`, `ckan`, `datapackage`, `stac`, and `schema-org`, preserving `_extras`.
+ * Delegates to synchronous `(globalThis as any).OKF?.translate` / `DataMesh?.translate` if available.
+ */
+export declare function translateManifestSync(content: string, targetFormat: string, sourceFormat?: string): string;
+/**
+ * Performs bijective metadata manifest translation across
+ * `okf`, `dcat`, `ckan`, `datapackage`, `stac`, and `schema-org`, preserving `_extras`.
+ * Delegates to `(globalThis as any).OKF?.translate` or `(globalThis as any).DataMesh?.translate`
+ * when the Go WASM runtime is loaded, with pure-TS fallback.
+ */
+export declare function translateManifest(content: string, targetFormat: string, sourceFormat?: string): Promise<string>;
+/**
  * Parses a DataPackage manifest from raw JSON or YAML content.
  * Accepts an optional custom YAML parser callback (e.g. js-yaml) or falls back to
- * JSON parsing and simple structural scanner.
+ * JSON parsing and pure-TS YAML parser.
  */
 export declare function parseDataPackageManifest(rawContent: string, options?: {
     yamlParser?: (content: string) => any;
@@ -386,14 +555,20 @@ export declare class DataMeshClient {
      */
     setProxy(proxyUrl?: string): void;
     /**
-     * Formats a target URL through the configured proxy.
+     * Formats a target URL through the configured proxy. Enforces OE6 scheme guard.
      */
     formatProxiedUrl(targetUrl: string, customProxy?: string): string;
     /**
+     * Probes RFC 8615 well-known capability discovery at `/.well-known/okf.json` first,
+     * falling back to `/.well-known/datamesh.json`. Enforces OE6 URL scheme guard.
+     */
+    discoverWellKnown(targetUrl: string): Promise<WellKnownDiscovery | null>;
+    /**
      * Resolves any canonical triad ('ds:res', 'cat:ds:res'), sovereign URI ('datamesh://...'),
-     * or direct URL into a physical fetchable URL.
+     * or direct URL into a physical fetchable URL. Enforces OE6 scheme guard.
      */
     resolveResource(uriOrTriad: string, context?: DatasetContext): Promise<string>;
+    private resolveResourceWithPolicy;
     /**
      * Discovers sovereign data products across configured federated catalogs or a specified endpoint.
      * Leverages Go Core WASM runtime (window.DataMesh) when loaded, with pure JS fallback.
@@ -405,14 +580,14 @@ export declare class DataMeshClient {
      */
     search(keyword: string, url?: string): Promise<CatalogEntry[]>;
     /**
-     * Resolves an OKF v0.2 Data Product manifest, description, and resources from a node URI or URL.
+     * Resolves an OKF v0.3 Data Product manifest, description, and resources from a node URI or URL.
      * Leverages Go Core WASM runtime (window.DataMesh) when loaded, with pure JS fallback.
      */
     get(uriOrUrl: string): Promise<DataProduct>;
     /**
      * Fetches and queries a tabular resource directly from the browser/client.
      * Supports canonical triad URIs (e.g. 'dataset:resource') or direct HTTP URLs.
-     * Leverages Go Core WASM runtime (window.DataMesh) when loaded, with pure JS fallback.
+     * Enforces OE6 URL scheme guard and OE3 zero_microdata raw-read blocking fail-closed.
      */
     query(req: QueryRequest, context?: DatasetContext): Promise<QueryResult>;
     /**
@@ -421,20 +596,34 @@ export declare class DataMeshClient {
     queryTable(table: {
         columns: string[];
         rows: string[][];
+        policy?: any;
+        policies?: PolicySpec[];
     }, req: Omit<QueryRequest, "resource_uri">): QueryResult;
+    private runTableFilterQuery;
     /**
      * Executes SQL against a remote resource, in-memory table, or canonical triad references.
-     * If engine is 'duckdb', attempts execution via DuckDB-WASM with fallback to in-memory engine.
+     * Enforces OE6 URL scheme guard and OE3 zero_microdata k-anonymity (min_group_size >= 5).
      */
     sql(sqlQuery: string, sourceOrOptions?: string | {
         columns: string[];
         rows: string[][];
-    } | Record<string, string>, tableAlias?: string): Promise<QueryResult>;
+        policy?: any;
+        policies?: PolicySpec[];
+    } | Record<string, string>, tableAlias?: string, options?: {
+        policy?: string | PolicySpec | Record<string, any>;
+        policies?: PolicySpec[];
+        callerRole?: string;
+        authenticityStatus?: AuthenticityStatus;
+    }): Promise<QueryResult>;
     private executeWithDirectSource;
     private queryTableWithSql;
     private fetchSingleCatalog;
     private parseLLMSTxt;
     validate(target: string): Promise<ValidationReport>;
+    /**
+     * Bijectively translates a manifest across OKF Markdown, W3C DCAT, CKAN, DataPackage, STAC, and Schema.org.
+     */
+    translate(content: string, targetFormat: string, sourceFormat?: string): Promise<string>;
 }
 /**
  * Universal hook / factory function for initializing DataMesh client in web applications.
@@ -442,13 +631,21 @@ export declare class DataMeshClient {
 export declare function useDataMesh(options?: DataMeshClientOptions): DataMeshClient;
 export declare const datamesh: DataMeshClient;
 export declare const discover: (url?: string) => Promise<Catalog>;
+export declare const discoverWellKnown: (targetUrl: string) => Promise<WellKnownDiscovery | null>;
 export declare const search: (keyword: string, url?: string) => Promise<CatalogEntry[]>;
 export declare const get: (uriOrUrl: string) => Promise<DataProduct>;
 export declare const query: (req: QueryRequest, context?: DatasetContext) => Promise<QueryResult>;
 export declare const sql: (sqlQuery: string, sourceOrOptions?: string | {
     columns: string[];
     rows: string[][];
-} | Record<string, string>, tableAlias?: string) => Promise<QueryResult>;
+    policy?: any;
+    policies?: PolicySpec[];
+} | Record<string, string>, tableAlias?: string, options?: {
+    policy?: string | PolicySpec | Record<string, any>;
+    policies?: PolicySpec[];
+    callerRole?: string;
+    authenticityStatus?: AuthenticityStatus;
+}) => Promise<QueryResult>;
 export declare const validate: (target: string) => Promise<ValidationReport>;
 /**
  * Configuration options for DataMesh MCP Client.
@@ -485,6 +682,7 @@ export declare class DataMeshMcpClient {
         content: string;
         mime_type?: string;
     }>;
+    translateManifest(content: string, targetFormat: string, sourceFormat?: string): Promise<string>;
     listTools(): Promise<Array<{
         name: string;
         description?: string;

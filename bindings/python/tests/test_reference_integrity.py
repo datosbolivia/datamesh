@@ -32,6 +32,8 @@ DOCUMENTED_API = [
     "diff_bundles",
     "attest_computation",
     "harvest_ckan",
+    "translate",
+    "exec_contract",
     "lineage",
     "get_lineage",
     "create_datapackage",
@@ -84,6 +86,8 @@ DOCUMENTED_CLI_COMMANDS = [
     "package-link",
     "package-explain",
     "lineage",
+    "translate",
+    "exec",
     "mcp-serve",
     "serve",
 ]

@@ -36,6 +36,7 @@ class GoCoreBridge:
         "DataMeshVerifyGitHubIdentity": ([ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p], ctypes.c_void_p),
         "DataMeshResolveConceptCorrespondences": ([ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p], ctypes.c_void_p),
         "DataMeshGenerateCrossDatasetJoinSQL": ([ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p], ctypes.c_void_p),
+        "DataMeshTranslateManifest": ([ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p], ctypes.c_void_p),
         "DataMeshDiffBundles": ([ctypes.c_char_p, ctypes.c_char_p], ctypes.c_void_p),
         "DataMeshAttestComputation": ([ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p], ctypes.c_void_p),
     }
@@ -50,12 +51,14 @@ class GoCoreBridge:
             else:
                 candidates = []
                 pkg_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-                repo_root = os.path.dirname(os.path.dirname(pkg_root))
-                sibling_okf_bin = os.path.join(os.path.dirname(repo_root), "open-knowledge-format", "src", "bin")
+                repo_root = os.path.dirname(os.path.dirname(os.path.dirname(pkg_root)))
+                sibling_okf_bin = os.path.join(os.path.dirname(repo_root), "open-knowledge-format", "bin")
+                sibling_okf_src_bin = os.path.join(os.path.dirname(repo_root), "open-knowledge-format", "src", "bin")
                 for name in ("libdatamesh.so", "libdatamesh.dylib", "datamesh.dll"):
+                    candidates.append(os.path.join(sibling_okf_bin, name))
                     candidates.append(os.path.join(pkg_root, name))
                     candidates.append(os.path.join(os.path.dirname(pkg_root), name))
-                    candidates.append(os.path.join(sibling_okf_bin, name))
+                    candidates.append(os.path.join(sibling_okf_src_bin, name))
 
                 candidates.extend([
                     "libdatamesh.so",
@@ -233,6 +236,20 @@ class GoCoreBridge:
             concept_path,
             actual_sql or "",
             json.dumps(actual_result or {}),
+        )
+
+    def translate_manifest(
+        self,
+        content: str,
+        source_format: str = "auto",
+        target_format: str = "dcat",
+    ) -> Optional[Dict[str, Any]]:
+        """Translates a manifest bijectively via Go Core W3C + _extras C-ABI (DataMeshTranslateManifest)."""
+        return self.call(
+            "DataMeshTranslateManifest",
+            content,
+            source_format or "auto",
+            target_format or "dcat",
         )
 
 

@@ -166,10 +166,15 @@ def test_duckdb_granular_policy_enforcement():
         engine.register_table(table_ref, csv_path)
         engine.set_table_policy(table_ref, granular_policy)
 
-        # 1. Public caller (aggregate_only = True) -> raw SELECT * must fail
-        with pytest.raises(PolicyViolationError, match="zero_microdata"):
+        # 1. Public caller (aggregate_only = True, hidden_columns = ["ci"]) -> raw SELECT * and ungrouped column SELECT must fail
+        with pytest.raises(PolicyViolationError, match=r"prohibited|zero_microdata"):
             engine.execute_sql(
                 f"SELECT * FROM \"{table_ref}\"",
+                table_mapping={"__identity__": {"role": "public"}},
+            )
+        with pytest.raises(PolicyViolationError, match="zero_microdata"):
+            engine.execute_sql(
+                f"SELECT nombre FROM \"{table_ref}\"",
                 table_mapping={"__identity__": {"role": "public"}},
             )
 

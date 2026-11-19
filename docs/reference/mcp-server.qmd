@@ -34,9 +34,11 @@ Permite que cualquier agente o asistente de IA descubra, inspeccione y consulte 
 |---|---|---|
 | `datamesh_discover_catalogs` | `catalog_url` *(opcional)* | Descubre y lista Data Products a través de los catálogos soberanos federados o una URL específica. |
 | `datamesh_search_catalog` | `keyword` *(requerido)*, `catalog_url` *(opcional)* | Busca Data Products por palabra clave en título, descripción o dominio. |
-| `datamesh_get_dataproduct` | `uri` *(requerido)* | Resuelve y devuelve el manifiesto OKF v0.2, dimensiones, contratos y linaje de un nodo. |
-| `datamesh_query_resource` | `resource_uri` *(requerido)*, `filters` *(opcional)*, `limit` *(opcional)* | Ejecuta consultas y filtrado tabular en memoria sobre recursos CSV/TSV. |
-| `datamesh_sql_query` | `sql_query` *(requerido)* | Ejecuta consultas ANSI SQL completas con DuckDB usando tríadas `"catalogo:dataset:resource"`. Normaliza formatos dispares (CSV, Parquet, JSON) en memoria. |
+| `datamesh_get_dataproduct` | `uri` *(requerido)* | Resuelve y devuelve el manifiesto OKF v0.3 (W3C YAML-LD), dimensiones, contratos y linaje de un nodo. |
+| `datamesh_query_resource` | `resource_uri` *(requerido)*, `filters` *(opcional)*, `limit` *(opcional)* | Ejecuta consultas y filtrado tabular en memoria sobre recursos CSV/TSV bajo `OE3` y `OE6`. |
+| `datamesh_sql_query` | `sql_query` *(requerido)* | Ejecuta consultas ANSI SQL completas con DuckDB usando tríadas `"catalogo:dataset:resource"` bajo gobernanza ODRL 2.2 (`min_group_size: 5`). |
+| `okf_translate_manifest` | `content` *(requerido)*, `target_format` *(requerido)*, `source_format` *(opcional)* | Traduce biyectivamente manifiestos (`okf`, `dcat`, `ckan`, `datapackage`, `stac`, `schema-org`) preservando `_extras`. |
+| `okf_execute_contract` | `target` *(requerido)*, `contract_name` *(opcional)*, `params` *(opcional)* | Ejecuta contratos declarativos (`okf-cli`, `openapi`, `sparql`) bajo política ODRL 2.2 / DPV (`OE6`, `OE7`). |
 
 ---
 

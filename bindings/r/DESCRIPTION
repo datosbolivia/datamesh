@@ -1,11 +1,12 @@
 Package: datamesh
 Type: Package
-Title: Sovereign DataMesh Client SDK for Open Knowledge Format (OKF v0.2)
-Version: 0.2.0
+Title: Sovereign DataMesh Client SDK for Open Knowledge Format (OKF / ODKF v0.3)
+Version: 0.3.0
 Authors@R: person("Datos", "Bolivia", email = "contacto@datosbolivia.org", role = c("aut", "cre"))
-Description: R binding for DataMesh Core SDK. Provides 1-line facade for sovereign
-    federated open data catalogs, OKF / ODKF v0.2 data products, in-memory tabular streaming,
-    and ANSI SQL querying via compiled Go Core C-ABI (libdatamesh) with pure R fallback.
+Description: R binding for DataMesh Core SDK (OKF / ODKF v0.3). Provides 1-line facade for
+    sovereign federated open data catalogs, W3C YAML-LD data products, bijective manifest
+    translation (dm_translate), zero_microdata policy enforcement, in-memory tabular
+    streaming, and ANSI SQL querying via compiled Go Core C-ABI (libdatamesh) with pure R fallback.
 License: MIT
 Encoding: UTF-8
 LazyData: true

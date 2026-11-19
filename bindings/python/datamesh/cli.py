@@ -58,11 +58,11 @@ def main():
     align_parser.add_argument("path", help="Path to datapackage.yaml or JSON")
 
     # discover
-    disc_parser = subparsers.add_parser("discover", parents=[common_parser], help="Discover catalog metadata and auth specs via /.well-known/datamesh.json or active probing")
+    disc_parser = subparsers.add_parser("discover", parents=[common_parser], help="Discover catalog metadata and auth specs via /.well-known/okf.json (or legacy /.well-known/datamesh.json) and active probing")
     disc_parser.add_argument("url", help="Target catalog URL or domain (e.g. 'datos.gob.bo')")
 
     # harvest-ckan
-    harvest_parser = subparsers.add_parser("harvest-ckan", parents=[common_parser], help="Harvest datasets from a CKAN portal and reconstruct OKF v0.2 knowledge packages")
+    harvest_parser = subparsers.add_parser("harvest-ckan", parents=[common_parser], help="Harvest datasets from a CKAN portal and reconstruct OKF v0.3 knowledge packages")
     harvest_parser.add_argument("url", help="CKAN portal or API URL")
     harvest_parser.add_argument("--query", "-q", default="", help="Search filter query")
     harvest_parser.add_argument("--limit", "-l", type=int, default=100, help="Max packages to harvest")
@@ -120,6 +120,30 @@ def main():
     run_parser.add_argument("--report", help="Optional Markdown run report output path (.md)")
     run_parser.add_argument("--no-sync", action="store_true", help="Skip datapackage.yaml distribution sync metadata")
     run_parser.add_argument("--json", action="store_true", help="Print execution result as JSON")
+
+    # translate
+    translate_parser = subparsers.add_parser(
+        "translate",
+        parents=[common_parser],
+        help="Bijectively translate manifests across OKF, DCAT, CKAN, DataPackage, STAC, and Schema.org",
+    )
+    translate_parser.add_argument("source", help="Manifest file, bundle directory, or '-' for stdin")
+    translate_parser.add_argument("--from", "-f", dest="from_format", default="auto", help="Source format (default: auto)")
+    translate_parser.add_argument("--to", "-t", default="dcat", help="Target format (okf, dcat, ckan, datapackage, stac, schema-org)")
+    translate_parser.add_argument("--via", default=None, help="Optional external translator plugin CLI binary")
+    translate_parser.add_argument("--output", "-o", default=None, help="Optional output file path")
+
+    # exec
+    exec_parser = subparsers.add_parser(
+        "exec",
+        parents=[common_parser],
+        help="Execute a governed multimodal contract (okf-cli/owl-cli/openapi/http/sparql) under W3C ODRL 2.2 policy",
+    )
+    exec_parser.add_argument("target", help="Bundle directory, manifest path, or sovereign dataset URI")
+    exec_parser.add_argument("contract", nargs="?", default="", help="Optional contract name")
+    exec_parser.add_argument("--contract", "-c", dest="contract_opt", default="", help="Contract name override")
+    exec_parser.add_argument("--param", "-p", action="append", default=[], help="Parameter KEY=VALUE (repeatable)")
+    exec_parser.add_argument("--json", action="store_true", help="Print execution result as JSON")
 
 
     args = parser.parse_args()
@@ -340,6 +364,36 @@ def main():
             print(json.dumps(res, indent=2, ensure_ascii=False, default=str))
         else:
             print(f"Executed {args.script} -> target={res.get('target')} ({res.get('duration_seconds', 0):.2f}s)")
+
+    elif args.command == "translate":
+        source_input = sys.stdin.read() if args.source == "-" else args.source
+        translated = dm.translate(
+            source_input,
+            to=args.to,
+            from_format=args.from_format,
+            via=args.via,
+        )
+        if args.output:
+            with open(args.output, "w", encoding="utf-8") as fh:
+                fh.write(translated)
+        else:
+            print(translated, end="" if translated.endswith("\n") else "\n")
+
+    elif args.command == "exec":
+        params = {}
+        for item in getattr(args, "param", []) or []:
+            if "=" in item:
+                k, v = item.split("=", 1)
+                params[k] = v
+            else:
+                params[item] = ""
+        contract_name = getattr(args, "contract_opt", "") or getattr(args, "contract", "") or ""
+        res = dm.exec_contract(
+            args.target,
+            contract_name=contract_name,
+            params=params or None,
+        )
+        print(json.dumps(res, indent=2, ensure_ascii=False, default=str))
 
 if __name__ == "__main__":
     main()

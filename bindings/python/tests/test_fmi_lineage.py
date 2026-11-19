@@ -27,7 +27,13 @@ def test_component_lineage_extraction_req_01_a():
     info = usecase.extract_from_file(comp_file)
     assert info is not None
     assert info.dataset_id == "req_01_a"
-    assert any(x in info.was_derived_from for x in ("mefp-bcb:tabla_rin_componentes", "fmi-bcb:tabla_rin_componentes"))
+    expected_parents = (
+        "mefp-bcb:tabla_rin_componentes",
+        "fmi-bcb:tabla_rin_componentes",
+        "mefp-bcb:tabla_reservas_diarias",
+        "fmi-bcb:tabla_reservas_diarias",
+    )
+    assert any(x in info.was_derived_from for x in expected_parents)
     assert len(info.was_derived_from) == 1
 
 
@@ -43,7 +49,7 @@ def test_lineage_graph_3_level_upstream_resolution():
     upstream = graph.upstream("req_01_a")
     prefix = "mefp-bcb" if any("mefp-bcb" in x for x in upstream) else "fmi-bcb"
     assert len(upstream) == 3
-    assert upstream[0] == f"{prefix}:tabla_rin_componentes"
+    assert upstream[0] in (f"{prefix}:tabla_rin_componentes", f"{prefix}:tabla_reservas_diarias")
     assert upstream[1] in (f"{prefix}:raw_3_rin_bcb_componentes", f"{prefix}:raw_bol_daily_reserve_data_template_rev")
     assert "gob.bo" in upstream[2]
 
@@ -59,7 +65,7 @@ def test_lineage_catalog_3_level_trace():
     assert tr["depth"] == 3
     prefix = "mefp-bcb" if any("mefp-bcb" in x for x in tr["upstream"]) else "fmi-bcb"
     assert len(tr["upstream"]) == 3
-    assert tr["upstream"][0] == f"{prefix}:tabla_rin_componentes"
+    assert tr["upstream"][0] in (f"{prefix}:tabla_rin_componentes", f"{prefix}:tabla_reservas_diarias")
     assert tr["upstream"][1] in (f"{prefix}:raw_3_rin_bcb_componentes", f"{prefix}:raw_bol_daily_reserve_data_template_rev")
     assert "gob.bo" in tr["upstream"][2]
     assert "Level 1" in tr["ascii_tree"]

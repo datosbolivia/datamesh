@@ -460,6 +460,7 @@ class PolicySpec:
     ref: Optional[str] = None
     rules: tuple[Dict[str, Any], ...] = ()
     inline: Dict[str, Any] = field(default_factory=dict)
+    min_group_size: Optional[int] = None
 
     def to_dict(self) -> Dict[str, Any]:
         out: Dict[str, Any] = {}
@@ -467,6 +468,8 @@ class PolicySpec:
             out["type"] = self.type
         if self.profile:
             out["profile"] = self.profile
+        if self.min_group_size is not None:
+            out["min_group_size"] = self.min_group_size
         if self.path:
             out["path"] = self.path
         if self.ref:
@@ -480,18 +483,35 @@ class PolicySpec:
 
 @dataclass(frozen=True)
 class SemanticFieldMapping:
-    """Maps raw column categories and ValueLabels to ODKF Knowledge Base concept IDs and SKOS bridges."""
+    """Maps raw column categories and ValueLabels to ODKF v0.3 concept IDs, RDF classes, and SKOS bridges."""
     field_name: str
-    concept_ref: Optional[str] = None      # Local relative path or concept identifier, e.g. 'concepts/departamentos.md'
+    concept_ref: Optional[str] = None      # Deprecated v0.2 read alias for concept_id
     unit: Optional[str] = None             # Physical unit code (UCUM/QUDT, e.g. 'ug/m3', 'BOB', 'MWh')
-    aggregation_behavior: Optional[str] = None  # additive | semi_additive | non_additive
+    aggregation_behavior: Optional[str] = None  # sum | avg | count | min | max | none | additive | semi_additive | non_additive
     value_mapping: Dict[str, str] = field(default_factory=dict) # e.g. {'LPZ': 'concept:departamentos:la_paz'}
     value_labels: tuple[ValueLabelConceptEntry, ...] = ()
+    concept_id: Optional[str] = None       # Canonical OKF/ODKF v0.3 concept identifier
+    rdf_type: Optional[str] = None         # Ontological class URI (e.g. schema:AdministrativeArea)
+
+    def __post_init__(self) -> None:
+        if not self.concept_id and self.concept_ref:
+            object.__setattr__(self, "concept_id", self.concept_ref)
+        elif self.concept_id and not self.concept_ref:
+            object.__setattr__(self, "concept_ref", self.concept_id)
+
+    @property
+    def effective_concept_id(self) -> Optional[str]:
+        """Return canonical concept_id or deprecated concept_ref alias."""
+        return self.concept_id or self.concept_ref
 
     def to_dict(self) -> Dict[str, Any]:
         out: Dict[str, Any] = {"field_name": self.field_name}
-        if self.concept_ref:
-            out["concept_ref"] = self.concept_ref
+        cid = self.effective_concept_id
+        if cid:
+            out["concept_id"] = cid
+            out["concept_ref"] = cid
+        if self.rdf_type:
+            out["rdf_type"] = self.rdf_type
         if self.unit:
             out["unit"] = self.unit
         if self.aggregation_behavior:
@@ -510,13 +530,16 @@ class SemanticFieldMapping:
             for vl in raw_vls
             if isinstance(vl, (dict, ValueLabelConceptEntry))
         )
+        cid = data.get("concept_id") or data.get("concept_ref") or data.get("concept")
         return cls(
             field_name=data.get("field_name", ""),
-            concept_ref=data.get("concept_ref") or data.get("concept"),
+            concept_ref=cid,
             unit=data.get("unit"),
             aggregation_behavior=data.get("aggregation_behavior"),
             value_mapping=data.get("value_mapping") or {},
             value_labels=vls,
+            concept_id=cid,
+            rdf_type=data.get("rdf_type") or data.get("rdfType"),
         )
 
 
@@ -769,11 +792,18 @@ class WellKnownDiscovery:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> WellKnownDiscovery:
+        raw_caps = data.get("capabilities") or {}
+        if isinstance(raw_caps, list):
+            caps = {str(item): True for item in raw_caps if str(item).strip()}
+        elif isinstance(raw_caps, dict):
+            caps = dict(raw_caps)
+        else:
+            caps = {}
         return cls(
             schema_version=data.get("schema_version", "0.2.0"),
             catalog=CatalogMetadata.from_dict(data.get("catalog", {})),
             auth=AuthConfiguration.from_dict(data.get("auth", {})),
-            capabilities=dict(data.get("capabilities", {})),
+            capabilities=caps,
         )
 
 
@@ -1110,14 +1140,17 @@ class LineageInfo:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any], dataset_id: str = "") -> LineageInfo:
-        did = str(dataset_id or data.get("dataset_id") or data.get("name") or data.get("id") or "unnamed")
-        title = data.get("title")
+        from datamesh.domain.w3c import normalize_w3c_frontmatter
+
+        norm_data = normalize_w3c_frontmatter(data) if isinstance(data, dict) else {}
+        did = str(dataset_id or norm_data.get("dataset_id") or norm_data.get("name") or norm_data.get("id") or "unnamed")
+        title = norm_data.get("title")
 
         # Extract lineage section or top-level fields
-        lineage_dict = data.get("lineage") if isinstance(data.get("lineage"), dict) else data
+        lineage_dict = norm_data.get("lineage") if isinstance(norm_data.get("lineage"), dict) else norm_data
 
-        # Sources can be defined under lineage.sources, lineage.source, or frictionless 'sources'
-        raw_sources = lineage_dict.get("sources") or lineage_dict.get("source") or data.get("sources") or ()
+        # Sources can be defined under canonical sources, lineage.sources, lineage.source, or prov:wasDerivedFrom
+        raw_sources = lineage_dict.get("sources") or lineage_dict.get("source") or norm_data.get("sources") or ()
         if isinstance(raw_sources, (list, tuple)):
             sources = tuple(LineageSource.from_dict(s) for s in raw_sources)
         elif isinstance(raw_sources, (dict, str)):
@@ -1138,7 +1171,7 @@ class LineageInfo:
         derived_raw = (
             lineage_dict.get("was_derived_from")
             or lineage_dict.get("derived_from")
-            or data.get("wasDerivedFrom")
+            or norm_data.get("wasDerivedFrom")
             or ()
         )
         derived: List[str] = []
@@ -1154,23 +1187,23 @@ class LineageInfo:
                 derived.append(parent)
 
         # Emitter and attester
-        raw_emitter = lineage_dict.get("emitter") or data.get("emitter")
+        raw_emitter = lineage_dict.get("emitter") or norm_data.get("emitter") or norm_data.get("generated")
         emitter = EpistemicActor.from_dict(raw_emitter) if raw_emitter else None
 
-        raw_attester = lineage_dict.get("attester") or data.get("attester")
+        raw_attester = lineage_dict.get("attester") or norm_data.get("attester")
         attester = EpistemicActor.from_dict(raw_attester) if raw_attester else None
 
         return cls(
             dataset_id=did,
             title=title,
-            version=lineage_dict.get("version") or data.get("version"),
-            updated_at=lineage_dict.get("updated_at") or data.get("updated_at"),
+            version=lineage_dict.get("version") or norm_data.get("version"),
+            updated_at=lineage_dict.get("updated_at") or norm_data.get("updated_at"),
             emitter=emitter,
             attester=attester,
-            ref=lineage_dict.get("ref") or data.get("lineage_ref"),
-            status=data.get("status") or lineage_dict.get("status"),
-            supersedes=data.get("supersedes") or lineage_dict.get("supersedes"),
-            nature=data.get("nature") or lineage_dict.get("nature"),
+            ref=lineage_dict.get("ref") or norm_data.get("lineage_ref"),
+            status=norm_data.get("status") or lineage_dict.get("status"),
+            supersedes=norm_data.get("supersedes") or lineage_dict.get("supersedes"),
+            nature=norm_data.get("nature") or lineage_dict.get("nature"),
             sources=sources,
             transformations=transforms,
             was_derived_from=tuple(derived),
@@ -1342,182 +1375,18 @@ def evaluate_query_policy_fallback(
     sql_query: str,
     identity: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Evaluates access policy on a SQL query mirroring Go Core domain logic."""
-    raw_policy = policy
-    if isinstance(raw_policy, str) and raw_policy.strip().startswith("{"):
-        try:
-            raw_policy = json.loads(raw_policy)
-        except Exception:
-            pass
+    """Evaluate SQL access policy mirroring Go Core v0.3 ODRL/DPV domain logic."""
+    from datamesh.domain.policy import evaluate_query_policy
 
-    if isinstance(raw_policy, dict) and "rules" in raw_policy:
-        profile = compute_effective_policy_fallback(raw_policy, identity)
-        if not profile.get("allowed", True):
-            return {
-                "allowed": False,
-                "policy": "deny",
-                "reason": profile.get("reason", "Access denied by policy."),
-                "granted_permissions": [],
-            }
-        for col in profile.get("hidden_columns", []):
-            if re.search(r'\b' + re.escape(col) + r'\b', sql_query, re.I):
-                return {
-                    "allowed": False,
-                    "policy": "deny",
-                    "reason": f"Query rejected: Column '{col}' is hidden/restricted for your identity tier.",
-                    "granted_permissions": [],
-                }
-        if profile.get("aggregate_only"):
-            q = sql_query.strip()
-            has_agg = bool(re.search(r'\b(COUNT|SUM|AVG|MIN|MAX|MEDIAN|STDDEV|VARIANCE|APPROX_COUNT_DISTINCT)\s*\(', q, re.I))
-            has_group = bool(re.search(r'\bGROUP\s+BY\b', q, re.I))
-            has_star = bool(re.search(r'\bSELECT\s+(?:DISTINCT\s+)?\*\s+FROM\b', q, re.I))
-            if has_star or (not has_agg and not has_group):
-                return {
-                    "allowed": False,
-                    "policy": "zero_microdata",
-                    "reason": (
-                        "Dataset access restricted under 'zero_microdata' policy. "
-                        "Raw individual row access (e.g. SELECT *) is prohibited. "
-                        "Query must contain statistical aggregations (COUNT, SUM, AVG, MIN, MAX, GROUP BY) "
-                        "or provide authorized digital credentials/signatures."
-                    ),
-                    "granted_permissions": [],
-                    "requires_signature": True,
-                }
-        return {
-            "allowed": True,
-            "policy": "allow_all",
-            "granted_permissions": ["read_raw", "read_aggregate", "export"],
-        }
-
-    norm = str(policy or "allow_all").strip().lower()
-    if norm in ("allow_all", ""):
-        return {"allowed": True, "policy": "allow_all", "granted_permissions": ["read_raw", "read_aggregate", "export"]}
-    if norm == "deny":
-        is_admin = bool(identity and str(identity.get("role", "")).lower() == "admin")
-        return {
-            "allowed": is_admin,
-            "policy": "deny",
-            "reason": "" if is_admin else "Access explicitly denied by 'deny' policy. Requires administrative role.",
-            "granted_permissions": ["admin", "read_raw"] if is_admin else [],
-        }
-    if norm == "zero_microdata":
-        if identity:
-            role = str(identity.get("role", "")).lower()
-            trust = str(identity.get("trust_tier", "")).lower()
-            if role in ("admin", "analyst") or trust in ("official", "human-reviewed"):
-                return {"allowed": True, "policy": "zero_microdata", "granted_permissions": ["read_raw", "read_aggregate"]}
-
-        # Check aggregate intent vs raw row access
-        q = sql_query.strip()
-        has_agg = bool(re.search(r'\b(COUNT|SUM|AVG|MIN|MAX|MEDIAN|STDDEV|VARIANCE)\s*\(', q, re.I))
-        has_group = bool(re.search(r'\bGROUP\s+BY\b', q, re.I))
-        has_star = bool(re.search(r'\bSELECT\s+(?:DISTINCT\s+)?\*\s+FROM\b', q, re.I))
-
-        if (has_agg or has_group) and not has_star:
-            return {"allowed": True, "policy": "zero_microdata", "granted_permissions": ["read_aggregate"]}
-
-        return {
-            "allowed": False,
-            "policy": "zero_microdata",
-            "reason": (
-                "Dataset access restricted under 'zero_microdata' policy. "
-                "Raw individual row access (e.g. SELECT *) is prohibited for unverified identities. "
-                "Query must contain statistical aggregations (COUNT, SUM, AVG, MIN, MAX, GROUP BY) "
-                "or provide authorized digital credentials/signatures."
-            ),
-            "granted_permissions": [],
-            "requires_signature": True,
-        }
-
-    return {"allowed": False, "policy": norm, "reason": f"Unknown policy '{norm}'."}
+    return evaluate_query_policy(policy, sql_query, identity)
 
 
 def compute_effective_policy_fallback(
     policy: Any,
     identity: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Computes effective policy profile mirroring Go Core domain logic."""
-    identity = identity or {}
-    user_did = str(identity.get("id") or "")
-    role = str(identity.get("role") or "public").strip().lower()
-    trust_tier = str(identity.get("trust_tier") or "unverified").strip().lower()
-    is_admin = role == "admin"
+    """Compute effective policy profile mirroring Go Core v0.3 ODRL/DPV domain logic."""
+    from datamesh.domain.policy import compute_effective_policy
 
-    profile: Dict[str, Any] = {
-        "user_did": user_did,
-        "role": role,
-        "trust_tier": trust_tier,
-        "allowed": True,
-        "reason": "",
-        "aggregate_only": False,
-        "hidden_columns": [],
-        "hashed_columns": [],
-        "row_filters": [],
-        "active_rule_ids": [],
-    }
-
-    raw_policy = policy
-    if isinstance(raw_policy, str) and raw_policy.strip().startswith("{"):
-        try:
-            raw_policy = json.loads(raw_policy)
-        except Exception:
-            pass
-
-    if isinstance(raw_policy, dict) and "rules" in raw_policy:
-        rules = raw_policy.get("rules", [])
-        for rule in rules:
-            applies_to = [str(t).strip().lower() for t in rule.get("applies_to", [])]
-            applies = False
-            if not applies_to:
-                applies = True
-            else:
-                for target in applies_to:
-                    if target in ("all", "*", role, trust_tier):
-                        applies = True
-                        break
-
-            if not applies:
-                continue
-
-            rule_id = rule.get("id", "")
-            if rule_id:
-                profile["active_rule_ids"].append(rule_id)
-
-            if rule.get("deny_access"):
-                if not is_admin:
-                    profile["allowed"] = False
-                    profile["reason"] = f"Access denied by rule '{rule_id}': {rule.get('description', '')}"
-                    return profile
-
-            if rule.get("aggregate_only") and not is_admin:
-                profile["aggregate_only"] = True
-
-            if not is_admin:
-                for c in rule.get("hidden_columns", []):
-                    clean_c = str(c).strip()
-                    if clean_c and clean_c not in profile["hidden_columns"]:
-                        profile["hidden_columns"].append(clean_c)
-                for c in rule.get("hashed_columns", []):
-                    clean_c = str(c).strip()
-                    if clean_c and clean_c not in profile["hashed_columns"]:
-                        profile["hashed_columns"].append(clean_c)
-                for f in rule.get("row_filters", []):
-                    clean_f = str(f).strip()
-                    if clean_f and clean_f not in profile["row_filters"]:
-                        profile["row_filters"].append(clean_f)
-        return profile
-
-    norm = str(policy or "allow_all").strip().lower()
-    if norm == "deny":
-        if not is_admin:
-            profile["allowed"] = False
-            profile["reason"] = "Access explicitly denied by 'deny' policy. Requires administrative role."
-    elif norm == "zero_microdata":
-        if not is_admin and role != "analyst" and trust_tier not in ("official", "human-reviewed"):
-            profile["aggregate_only"] = True
-            profile["active_rule_ids"].append("rule_zero_microdata")
-
-    return profile
+    return compute_effective_policy(policy, identity)
 

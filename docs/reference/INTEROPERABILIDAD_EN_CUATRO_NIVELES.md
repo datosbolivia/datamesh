@@ -1,15 +1,15 @@
-# Marco de Interoperabilidad en Cuatro Niveles (EIF & FAIR) en OKF/ODKF v0.2
+# Marco de Interoperabilidad en Cuatro Niveles (EIF & FAIR) en OKF/ODKF v0.3
 
-**Fecha:** 2026-10-22  
+**Fecha:** 2026-11-18  
 **Autor:** Arquitecto Principal de Software & Metodólogo de Calidad  
-**Referencia Normativa:** European Interoperability Framework (EIF), Principios FAIR (Wilkinson et al., 2016), W3C DCAT v3, RFC 7233.  
+**Referencia Normativa:** European Interoperability Framework (EIF), Principios FAIR (Wilkinson et al., 2016), W3C DCAT v3, W3C ODRL 2.2 / DPV, W3C Data Integrity `eddsa-jcs-2022`, RFC 7233, RFC 8785.  
 **Repositorios:** `open-knowledge-format` & `datamesh-sdk`
 
 ---
 
 ## 1. Fundamentación y Arquitectura de Interoperabilidad
 
-La interoperabilidad en el **Formato de Conocimiento Abierto Orientado a Datos (OKF / ODKF v0.2)** se concibe no como un mero intercambio de archivos, sino como una **arquitectura holística de cuatro capas** alineada con el *Marco Europeo de Interoperabilidad (EIF)* y los *Principios FAIR* (Findable, Accessible, Interoperable, Reusable):
+La interoperabilidad en el **Formato de Conocimiento Abierto Orientado a Datos (OKF / ODKF v0.3)** se concibe no como un mero intercambio de archivos, sino como una **arquitectura holística de cuatro capas** alineada con el *Marco Europeo de Interoperabilidad (EIF)* y los *Principios FAIR* (Findable, Accessible, Interoperable, Reusable):
 
 ```
 +-----------------------------------------------------------------------------------+
@@ -54,10 +54,11 @@ Garantiza que los datos viajen en formatos estructurados, analizables computacio
 ### 3.2 Implementación en OKF / DataMesh SDK
 1. **Formato Base Universal y Agnóstico:**
    - Documentos de concepto en **Markdown UTF-8** con bloques delimitados de frontmatter **YAML** (`---`). Si un sistema puede ejecutar `cat` o un parser YAML básico, puede procesar OKF.
-2. **Contratos de Datos Sintácticos por Referencia (`contracts:`):**
-   - **Frictionless Data Package / Table Schema:** Define tipos de datos estrictos (`integer`, `number`, `string`, `date`), restricciones (`constraints`), claves foráneas y delimitadores.
-   - **OpenAPI 3.1:** Para recursos dinámicos y microservicios analíticos.
-   - **Common Workflow Language (CWL):** Para contratos de herramientas CLI y reproducibilidad computacional.
+2. **Contratos de Datos Sintácticos y Traducción Biyectiva (`contracts:`, `W3C + _extras`):**
+   - **W3C YAML-LD con `@context` implícito:** `https://openknowledgeformat.org/ns/v0.3.jsonld` mapea frontmatter legible 1:1 hacia DCAT v3, PROV-O, SKOS, ODRL 2.2, DPV, DQV y QUDT.
+   - **Traducción Biyectiva `_extras.<namespace>`:** Conversión sin pérdida entre `okf`, `dcat`, `ckan`, `datapackage`, `stac` y `schema-org` (`translate`, `DataMeshTranslateManifest`, `translateManifest`, `dm_translate`) + puente CLI `--via`.
+   - **Frictionless Data Package / Table Schema:** Define tipos estrictos, restricciones y claves foráneas.
+   - **OpenAPI 3.1 / `okf-cli` / CWL:** Contratos multimodales (`tabular`, `multidimensional`, `geospatial`, `document`, `graph`, `service_api`, `model`) despachados vía `exec_contract` / `datamesh exec` sin shell (`OE7`).
 3. **Formatos de Almacenamiento Columnar Eficientes:**
    - Serialización nativa en **Apache Parquet (Snappy/ZSTD)** y **Apache Arrow IPC**, garantizando cero copias en memoria durante consultas SQL complejas con DuckDB.
 
@@ -92,11 +93,10 @@ Regula los procesos institucionales, los permisos, las licencias legales de uso,
 ### 5.2 Implementación en OKF / DataMesh SDK
 1. **Licenciamiento Abierto Explícito (FAIR R1.1):**
    - Declaración obligatoria de licencias estandarizadas en metadatos (`CC-BY-4.0`, `ODbL-1.0`, `Apache-2.0`), garantizando certeza jurídica sobre los derechos de reutilización.
-2. **Gobernanza Cero-Microdatos (`policy: zero_microdata`):**
-   - Cumplimiento normativo de protección de datos personales. El motor de consulta intercepta y deniega consultas `SELECT *` sobre registros individualizados a actores externos no autorizados, autorizando únicamente agregaciones estadísticas anónimas (`COUNT`, `AVG`, `SUM`, `GROUP BY`).
-3. **Confianza Criptográfica y Firma Institucional (No Repudio):**
-   - Firma digital de manifiestos y bundles con claves **Ed25519** y **OpenSSH** (`ssh-keygen -Y sign/verify`).
-   - Validación de identidad contra listas blancas institucionales o endpoints públicos GitHub (`https://github.com/<organización>.keys`).
+2. **Gobernanza Cero-Microdatos (W3C ODRL 2.2 + DPV `zero_microdata`):**
+   - Cumplimiento normativo de protección de datos personales con umbral predeterminado `min_group_size: 5` (`dpv:KAnonymity`). El motor rechaza *fail-closed* lecturas `odrl:read`, `SELECT *` y SQL libre no privilegiado, canalizando consultas analíticas hacia contratos parametrizados `odrl:aggregate`.
+3. **Confianza Ortogonal y Autenticidad Criptográfica (`trust_tier` vs. `authenticity_status`):**
+   - Revisión epistémica (`trust_tier`: `unverified`, `machine-confirmed`, `human-reviewed`) ortogonal a autenticidad criptográfica (`unsigned`, `self-signed`, `trusted-signer`, `invalid`) vía **W3C `eddsa-jcs-2022`** (RFC 8785 JCS + Ed25519 / `did:key` / `ssh-ed25519` / `did:github`).
 4. **Linaje y Atestación Metodológica (Auditoría Legal):**
    - Registro cronológico inmutable en `log.md` (§9).
    - Atribución de autoría epistémica (`generated.by`, `verified[].by`).
@@ -106,9 +106,9 @@ Regula los procesos institucionales, los permisos, las licencias legales de uso,
 
 ## 6. Matriz de Síntesis de Interoperabilidad
 
-| Nivel de Interoperabilidad | Pregunta Clave | Mecanismo en OKF / ODKF v0.2 | Componente en el SDK / Motor |
+| Nivel de Interoperabilidad | Pregunta Clave | Mecanismo en OKF / ODKF v0.3 | Componente en el SDK / Motor |
 | :--- | :--- | :--- | :--- |
-| **1. Técnica** | ¿Se pueden conectar y transferir los bits? | HTTP/S, S3, Range Requests (RFC 7233), Kademlia P2P, Arrow Flight. | `StoragePort`, `HttpRangeAdapter`, `DuckDB Streaming`. |
-| **2. Sintáctica** | ¿Se comprende la gramática y estructura del archivo? | Markdown + YAML frontmatter, Frictionless Data Package, OpenAPI, Parquet. | `ManifestParser`, `DataPackageParser`, `Validator (RULE-01, 04, 05)`. |
-| **3. Semántica** | ¿El dato significa exactamente lo mismo en ambos extremos? | Anclas SKOS, Wikidata URIs, dimensiones analíticas, tríadas canónicas. | `Validator (RULE-03, 08)`, `SemanticAligner`, `UnifiedCatalog`. |
-| **4. Organizativa / Jurídica** | ¿Es legal, ético y seguro compartir y usar este dato? | Licencias FAIR, gobernanza Zero-Microdata, firmas SSH/Ed25519, linaje SHA-256. | `PolicyEngine (RULE-06)`, `CryptoEngine (Ed25519/SSH)`, `LineageAuditor`. |
+| **1. Técnica** | ¿Se pueden conectar y transferir los bits? | HTTP/S (`OE6`), S3, Range Requests (RFC 7233), `/.well-known/okf.json`, Kademlia P2P, Arrow Flight. | `StoragePort`, `HttpRangeAdapter`, `DuckDB Streaming`. |
+| **2. Sintáctica** | ¿Se comprende la gramática y estructura del archivo? | Markdown + W3C YAML-LD (`_extras`), Frictionless, OpenAPI, `okf-cli`, Parquet. | `ManifestParser`, `FormatTranslatorPort` (`translate`), `InteractUseCase` (`exec_contract`). |
+| **3. Semántica** | ¿El dato significa exactamente lo mismo en ambos extremos? | Anclas SKOS (`concept_id`, `rdf_type`), QUDT/UCUM, dimensiones analíticas, tríadas canónicas. | `Validator (RULE-03, 08)`, `resolve_concept_correspondences`, `generate_cross_dataset_join_sql`. |
+| **4. Organizativa / Jurídica** | ¿Es legal, ético y seguro compartir y usar este dato? | Licencias FAIR, W3C ODRL 2.2/DPV `zero_microdata` (`min_group_size: 5`), `eddsa-jcs-2022`, linaje SHA-256. | `PolicyEngine (OE3, RULE-06)`, `VerifyConceptSignatures` (`AuthenticityStatus`), `LineageAuditor`. |

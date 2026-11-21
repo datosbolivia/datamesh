@@ -782,6 +782,12 @@ def build_semantic_context_map(query: str, catalog_url: Optional[str] = None) ->
     }
 
 
+# Tracks negotiated host capability 'okf.context_isolation' per MCP session (RFC-0002 §6).
+_MCP_SESSION_STATE: Dict[str, Any] = {
+    "context_isolation": False,
+}
+
+
 def handle_jsonrpc(request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     method = request.get("method")
     # JSON-RPC 2.0 strict conformance: Notifications (missing "id", id is None, or notifications/*)
@@ -798,14 +804,28 @@ def handle_jsonrpc(request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     params = request.get("params") or {}
 
     if method == "initialize":
+        client_caps = params.get("capabilities") or {}
+        exp_caps = client_caps.get("experimental") or {}
+        _MCP_SESSION_STATE["context_isolation"] = bool(
+            exp_caps.get("okf.context_isolation")
+            or (client_caps.get("okf") or {}).get("context_isolation")
+        )
         return {
             "jsonrpc": "2.0",
             "id": msg_id,
             "result": {
-                "protocolVersion": "2024-11-05",
+                "protocolVersion": "2025-03-26",
                 "capabilities": {
                     "tools": {},
-                    "prompts": {}
+                    "prompts": {},
+                    "experimental": {
+                        "okf": {
+                            "rfc_support": ["RFC-0002"],
+                            "context_isolation_required_layers": ["L3"],
+                            "supports_elicitation": True,
+                            "host_context_isolation_negotiated": _MCP_SESSION_STATE["context_isolation"],
+                        }
+                    },
                 },
                 "serverInfo": {
                     "name": SERVER_NAME,
@@ -891,6 +911,20 @@ def handle_jsonrpc(request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if method == "tools/call":
         tool_name = params.get("name")
         args = params.get("arguments") or {}
+        req_meta = params.get("_meta") or {}
+
+        # RFC-0002 §6: External LLM Context Isolation enforcement for L3 payloads
+        req_layer = str(args.get("access_layer") or req_meta.get("access_layer") or "").strip().upper()
+        if req_layer == "L3":
+            host_isolated = bool(
+                _MCP_SESSION_STATE.get("context_isolation")
+                or req_meta.get("okf_context_isolation")
+            )
+            if not host_isolated:
+                return make_tool_error(
+                    msg_id,
+                    "CONTEXT_ISOLATION_REQUIRED: L3 responses require host capability 'okf.context_isolation' negotiated during initialize.",
+                )
 
         try:
             if tool_name == "datamesh_discover_catalogs":

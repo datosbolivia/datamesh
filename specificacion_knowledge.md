@@ -10,7 +10,7 @@
 
 OKF (Open Knowledge Format) es un formato abierto, legible por humanos y agentes de Inteligencia Artificial, para representar **conocimiento**: metadatos, contexto, proveniencia y criterio curado alrededor de datos y sistemas. Si puedes ejecutar `cat` sobre un archivo o `git clone` sobre un repositorio, puedes leer y distribuir OKF.
 
-**ODKF v0.3 (Open Data Knowledge Format)** es el perfil opcional (Parte II) sobre OKF para ecosistemas soberanos de malla de datos. Evoluciona el contenedor hacia un **meta-estándar nativo W3C** (YAML-LD con `@context` implícito `https://openknowledgeformat.org/ns/v0.3.jsonld`), traducción biyectiva sin pérdida vía **`W3C + _extras`**, gobernanza **W3C ODRL 2.2 / DPV** (`zero_microdata` con `min_group_size: 5`), autenticidad criptográfica ortogonal (`eddsa-jcs-2022`) y despacho multimodal declarativo de contratos (`okf-cli`, `openapi`, `cwl`, MCP).
+**ODKF v0.3 (Open Data Knowledge Format)** es el perfil opcional (Parte II) sobre OKF para ecosistemas soberanos de malla de datos. Evoluciona el contenedor hacia un **meta-estándar nativo W3C** (YAML-LD con `@context` implícito `urn:okf:ns:v0.3`), traducción biyectiva sin pérdida vía **`W3C + _extras`**, gobernanza **W3C ODRL 2.2 / DPV** (`zero_microdata` con `min_group_size: 5`), autenticidad criptográfica ortogonal (`eddsa-jcs-2022`) y despacho multimodal declarativo de contratos (`okf-cli`, `openapi`, `cwl`, MCP).
 
 ---
 
@@ -148,7 +148,7 @@ Un concepto `type: Attested Computation` fija `runtime`, `parameters` (`{ name, 
 
 ## 8. Perfil W3C YAML-LD, `@context` Implícito y Contenedor `_extras` (§14.2, §16.4)
 
-Todo documento de concepto ODKF v0.3 es un documento **YAML-LD** gobernado por el `@context` JSON-LD implícito **`https://openknowledgeformat.org/ns/v0.3.jsonld`** (`OKF_IMPLICIT_CONTEXT`). Los parsers **DEBEN** aceptar tanto las claves legibles cortas como los CURIEs o IRIs W3C explícitos.
+Todo documento de concepto ODKF v0.3 es un documento **YAML-LD** gobernado por el `@context` JSON-LD implícito **`urn:okf:ns:v0.3`** (`OKF_IMPLICIT_CONTEXT`). Los parsers **DEBEN** aceptar tanto las claves legibles cortas como los CURIEs o IRIs W3C explícitos.
 
 | Clave Corta OKF v0.3 | IRI / CURIE W3C Canónico | Vocabulario / Rol | Alias v0.2 Deprecado (Lectura) |
 | :--- | :--- | :--- | :--- |
@@ -306,7 +306,7 @@ Las cinco formas admiten identificadores de fragmento RFC 3986 (`#subruta/archiv
 ## 11. Descubrimiento `llms.txt` / Well-Known y Contratos CLI (`§14.6`–`§14.7`)
 
 - **Catálogo Ultraligero (`llms.txt`):** Principio tri-legible (humano, máquina e IA). Los parsers aceptan encabezados bilingües (español/inglés: `Domain`/`Dominio`, `Resources`/`Recursos`).
-- **Descubrimiento RFC 8615:** Los clientes sondean primero **`/.well-known/okf.json`** y mantienen **`/.well-known/datamesh.json`** como respaldo de compatibilidad, exponiendo `schema_version: "0.3.0"` y `@context: "https://openknowledgeformat.org/ns/v0.3.jsonld"`.
+- **Descubrimiento RFC 8615:** Los clientes sondean primero **`/.well-known/okf.json`** y mantienen **`/.well-known/datamesh.json`** como respaldo de compatibilidad, exponiendo `schema_version: "0.3.0"` y `@context: "urn:okf:ns:v0.3"`.
 - **`AttestationVerdict` (`okf attest` / `attest_computation`):** Normaliza SQL de forma segura ante literales de cadena, identificadores con comillas invertidas y comentarios (`NormalizeSQLCanonical`), emitiendo `{ verdict: "verified" | "refuted" | "error", canonical_query_hash, checked_at, reason }`.
 - **Evolución Semántica (`okf diff` / `diff_bundles`):** Clasifica cambios según SemVer 2.0.0 (`PATCH`, `MINOR`, `MAJOR`).
 

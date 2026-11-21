@@ -14,7 +14,7 @@ Repositorio: [https://github.com/datosbolivia/datamesh.git](https://github.com/d
 
 ## Características Principales (OKF / ODKF v0.3)
 
-- **Perfil W3C YAML-LD (`@context` implícito):** Mapeo nativo 1:1 hacia vocabularios W3C (`DCAT v3`, `PROV-O`, `SKOS`, `ODRL 2.2`, `DPV`, `DQV`, `QUDT`, `dcterms`) mediante `https://openknowledgeformat.org/ns/v0.3.jsonld` (`OKF_IMPLICIT_CONTEXT` en TypeScript).
+- **Perfil W3C YAML-LD (`@context` implícito):** Mapeo nativo 1:1 hacia vocabularios W3C (`DCAT v3`, `PROV-O`, `SKOS`, `ODRL 2.2`, `DPV`, `DQV`, `QUDT`, `dcterms`) mediante `urn:okf:ns:v0.3` (`OKF_IMPLICIT_CONTEXT` en TypeScript).
 - **Traducción Biyectiva `W3C + _extras`:** Conversión sin pérdida entre `okf`, `dcat`, `ckan`, `datapackage`, `stac` y `schema-org` preservando atributos no mapeados en `_extras.<namespace>` (`datamesh.translate()`, `datamesh translate`, MCP `okf_translate_manifest`, C-ABI `DataMeshTranslateManifest`, TypeScript `translateManifest`/`translateManifestSync`, R `dm_translate`), más puente CLI `--via` para XML/binarios.
 - **Despacho Multimodal de Contratos (`okf-cli` / `openapi`):** Soporte de modalidades `ResourceNature` (`tabular`, `multidimensional`, `geospatial`, `document`, `graph`, `service_api`, `model`) y ejecución gobernada (`datamesh.exec_contract()`, `datamesh exec`, MCP `okf_execute_contract`) con `argv` discretos sin shell (`OE7`) y validación `OE6` `http(s)`.
 - **Gobernanza W3C ODRL 2.2 / DPV (`zero_microdata`):** Evaluación *fail-closed* con umbral predeterminado `min_group_size: 5`, bloqueando `odrl:read` crudo y SQL libre no privilegiado mientras habilita contratos parametrizados `odrl:aggregate`.

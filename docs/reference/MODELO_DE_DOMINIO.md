@@ -8,7 +8,7 @@ Este documento formaliza el modelo de dominio del **DataMesh SDK** bajo la metod
 
 El **Core Domain** de DataMesh SDK es la **Federación Soberana Descentralizada, Traducción Biyectiva W3C y Resolución de Conocimiento Abierto (OKF/ODKF v0.3)**.
 
-A diferencia de los data lakes monolíticos centralizados o almacenes analíticos propietarios, DataMesh SDK permite que cualquier organización, portal gubernamental, repositorio Git o portal CKAN publique datos multimodales soberanos documentados bajo **W3C YAML-LD** (`@context` implícito `https://openknowledgeformat.org/ns/v0.3.jsonld`), traduciendo bijectivamente entre estándares externos vía **`W3C + _extras`**, aplicando gobernanza **W3C ODRL 2.2 / DPV** (`zero_microdata` con `min_group_size: 5`), verificando autenticidad criptográfica `eddsa-jcs-2022` ortogonal al `trust_tier`, y ejecutando consultas SQL federadas o contratos multimodales (`okf-cli`, `openapi`, `sparql`) sin infraestructura central.
+A diferencia de los data lakes monolíticos centralizados o almacenes analíticos propietarios, DataMesh SDK permite que cualquier organización, portal gubernamental, repositorio Git o portal CKAN publique datos multimodales soberanos documentados bajo **W3C YAML-LD** (`@context` implícito `urn:okf:ns:v0.3`), traduciendo bijectivamente entre estándares externos vía **`W3C + _extras`**, aplicando gobernanza **W3C ODRL 2.2 / DPV** (`zero_microdata` con `min_group_size: 5`), verificando autenticidad criptográfica `eddsa-jcs-2022` ortogonal al `trust_tier`, y ejecutando consultas SQL federadas o contratos multimodales (`okf-cli`, `openapi`, `sparql`) sin infraestructura central.
 
 ---
 
@@ -20,7 +20,7 @@ El siguiente glosario establece los términos estrictos compartidos entre los ex
 | :--- | :--- | :--- |
 | **Data Product** (Producto de Datos) | Agregado raíz que representa una unidad autónoma y gobernada de datos, metadatos W3C YAML-LD, paradatos, contratos y trazabilidad. | `domain.DataProduct`, `domain.Manifest` |
 | **Resource Nature** (Modalidad) | Taxonomía operacional del recurso: `tabular`, `multidimensional`, `geospatial`, `document`, `graph`, `service_api`, `model`. | `Manifest.Nature` / TS `ResourceNature` |
-| **Implicit `@context`** | Contexto JSON-LD/YAML-LD implícito `https://openknowledgeformat.org/ns/v0.3.jsonld` que mapea claves cortas a IRIs W3C (`dcterms`, `dcat`, `prov`, `skos`, `odrl`, `dpv`, `dqv`, `qudt`). | `OKFImplicitContextURI` / TS `OKF_IMPLICIT_CONTEXT` |
+| **Implicit `@context`** | Contexto JSON-LD/YAML-LD implícito `urn:okf:ns:v0.3` que mapea claves cortas a IRIs W3C (`dcterms`, `dcat`, `prov`, `skos`, `odrl`, `dpv`, `dqv`, `qudt`). | `OKFImplicitContextURI` / TS `OKF_IMPLICIT_CONTEXT` |
 | **Bijective `_extras` Envelope** | Contenedor con espacio de nombres `_extras.<ns>` + claves raíz inline que preserva atributos no W3C sin pérdida en rondas $S_1 \leftrightarrow \text{OKF} \leftrightarrow S_2$. | `Manifest.Extras`, `DataMeshTranslateManifest`, `translate`, `translateManifest`, `translateManifestSync`, `dm_translate` |
 | **Canonical Triad** (Tríada Canónica) | Dirección universal soberana para identificar cualquier recurso o servicio en las 5 formas canónicas (`[catalogo:]dataset:recurso`, `okf://`, `<ds>.<res>@<cat>`, `#fragment`). | `domain.ResourceTriad` |
 | **Sovereign Catalog** (Catálogo Soberano) | Colección federada y autónoma de productos de datos indexados mediante `llms.txt` bilingüe o APIs de descubrimiento. | `domain.Catalog` / `WellKnownDiscovery` |

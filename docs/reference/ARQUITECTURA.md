@@ -167,7 +167,7 @@ datamesh/
 
 Para desacoplar el núcleo de formatos específicos y garantizar cero dependencias de terceros en CGO y WASM (`gopkg.in/yaml.v3` como única dependencia externa):
 
-- **Dominio (`open-knowledge-format/src/domain/`):** Entidad `DataProduct` y `Manifest` W3C YAML-LD con `@context` implícito (`https://openknowledgeformat.org/ns/v0.3.jsonld`), contenedor biyectivo `_extras.<namespace>` y campos inline (`CustomFields`), normalizando cualquier especificación abierta con resolución tolerante mediante `FindResource` y `Slugify`.
+- **Dominio (`open-knowledge-format/src/domain/`):** Entidad `DataProduct` y `Manifest` W3C YAML-LD con `@context` implícito (`urn:okf:ns:v0.3`), contenedor biyectivo `_extras.<namespace>` y campos inline (`CustomFields`), normalizando cualquier especificación abierta con resolución tolerante mediante `FindResource` y `Slugify`.
 - **Puerto de Parser Abstracto (`src/ports/outbound/package_reader.go`):** Interfaz `ManifestParserPort` que desacopla la lectura física de archivos del análisis sintáctico (DCAT v3, CKAN, STAC, Schema.org, Frictionless).
 - **Lector Unificado (`src/adapters/outbound/manifests/unified_reader.go`):** Implementa `UnifiedMetadataReaderPort` e inspecciona directorios de nodos y catálogos en orden de precedencia:
   1. `datapackage.json` (Frictionless JSON vía `DataPackageJSONParser`)
@@ -442,7 +442,7 @@ Autoridad normativa: **ADR 0026**, **ADR 0027** y **ADR 0033**.
 - **Eje Criptográfico (`authenticity_status` / TS `AuthenticityStatus`):** Evaluado en runtime vía **W3C `eddsa-jcs-2022`** (`unsigned`, `self-signed`, `trusted-signer`, `invalid`) sobre `SHA-256(RFC 8785 JCS(frontmatter \ signatures) + "\n" + body)`, soportando `did:key:z6Mk...` (multibase Base58BTC + `0xed01`), `did:github:<usuario>`, hex Ed25519 y OpenSSH `ssh-ed25519` (`ParseOpenSSHEd25519PublicKey`, `ParseDIDKeyEd25519`, `VerifyGitHubDID`). Nunca se persiste `verified: true` en `Signature`.
 
 ### 14.2 Protocolo de Handshake de Descubrimiento
-- **`GET /.well-known/okf.json` (y `/.well-known/datamesh.json`):** Descubrimiento de capacidades del servidor (`schema_version: "0.3.0"`, `@context: "https://openknowledgeformat.org/ns/v0.3.jsonld"`), esquemas de autenticación y endpoints.
+- **`GET /.well-known/okf.json` (y `/.well-known/datamesh.json`):** Descubrimiento de capacidades del servidor (`schema_version: "0.3.0"`, `@context: "urn:okf:ns:v0.3"`), esquemas de autenticación y endpoints.
 - **`POST /api/v1/handshake`:** Negociación dinámica. El cliente envía su identidad verificable y recibe su `EffectivePolicyProfile` personalizado; la identidad jamás se deserializa desde JSON de consulta no confiable (`json:"-"`).
 - **Herramienta MCP `datamesh_handshake`:** Expone el handshake directamente a agentes de IA para inspección autónoma de permisos.
 
@@ -456,7 +456,7 @@ Autoridad normativa: **ADR 0026**, **ADR 0027** y **ADR 0033**.
 Autoridad normativa: **ADR 0028**, **ADR 0033** y [`open-knowledge-format/SPEC.md`](/home/andreschirinos/Proyectos/open-knowledge-format/SPEC.md).
 
 ### 15.1 Relación Jerárquica entre Especificación y Runtime
-- **`open-knowledge-format` (Upstream / Single Source of Truth):** Define la ontología del conocimiento, el `@context` implícito W3C YAML-LD (`https://openknowledgeformat.org/ns/v0.3.jsonld`), el contenedor biyectivo `_extras`, las modalidades `ResourceNature`, la gobernanza W3C ODRL 2.2/DPV y la gramática del DNS Soberano (`dataset.recurso@catalogo`).
+- **`open-knowledge-format` (Upstream / Single Source of Truth):** Define la ontología del conocimiento, el `@context` implícito W3C YAML-LD (`urn:okf:ns:v0.3`), el contenedor biyectivo `_extras`, las modalidades `ResourceNature`, la gobernanza W3C ODRL 2.2/DPV y la gramática del DNS Soberano (`dataset.recurso@catalogo`).
 - **`datamesh-sdk` (Downstream Reference Runtime):** Materializa los puertos abstractos del estándar en Python, TypeScript/WASM, R y Node CLI mediante DuckDB zero-copy, Go Core C-ABI (`libdatamesh.so` / `DataMeshTranslateManifest`), extracción selectiva de ZIPs (`OE7`) y despacho multimodal de contratos (`exec_contract`).
 
 ### 15.2 Catálogo de Conectores y Puertos Hexagonales

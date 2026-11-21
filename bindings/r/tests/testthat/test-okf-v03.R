@@ -78,7 +78,7 @@ test_that(".probe_well_known probes /.well-known/okf.json before /.well-known/da
         status = 200L,
         body = jsonlite::toJSON(list(
           schema_version = "0.3.0",
-          `@context` = "https://openknowledgeformat.org/ns/v0.3.jsonld",
+          `@context` = "/.well-known/okf-context.jsonld",
           catalog = list(name = "fallback", type = "okf", catalog_url = "https://node.example/llms.txt")
         ), auto_unbox = TRUE)
       ))

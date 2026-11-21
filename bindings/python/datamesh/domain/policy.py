@@ -80,6 +80,8 @@ def normalize_odrl_token(raw: str) -> str:
         "http://www.w3.org/ns/odrl/2/",
         "https://www.w3.org/ns/odrl/2/",
         "https://w3id.org/dpv#",
+        "urn:okf:ns:v0.3#",
+        "https://raw.githubusercontent.com/open-knowledge-format/open-knowledge-format/main/ns/v0.3.jsonld#",
         "https://openknowledgeformat.org/ns/v0.3#",
         "odrl:",
         "dpv:",

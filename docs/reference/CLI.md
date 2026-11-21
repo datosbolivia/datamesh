@@ -32,7 +32,7 @@ python3 -m datamesh.cli search creditos https://datosbolivia.github.io/llms.txt
 ---
 
 ### 1.3 `get <uri_or_url>`
-Resuelve y valida un Data Product **OKF / ODKF v0.3** (YAML-LD con `@context` implícito `https://openknowledgeformat.org/ns/v0.3.jsonld`) a partir de su URI, slug o URL HTTP directa a `index.md`.
+Resuelve y valida un Data Product **OKF / ODKF v0.3** (YAML-LD con `@context` implícito `urn:okf:ns:v0.3`) a partir de su URI, slug o URL HTTP directa a `index.md`.
 
 ```bash
 datamesh get https://datosbolivia.github.io/raw/nodes/elecciones-bolivia/index.md

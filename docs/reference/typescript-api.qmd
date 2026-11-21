@@ -8,7 +8,7 @@ El paquete `@datamesh/sdk` expone constantes, tipos estrictos y funciones síncr
 ## Constantes y Tipos Principales (v0.3)
 
 ```typescript
-export const OKF_IMPLICIT_CONTEXT = "https://openknowledgeformat.org/ns/v0.3.jsonld";
+export const OKF_IMPLICIT_CONTEXT = "urn:okf:ns:v0.3";
 
 export type AuthenticityStatus = "unsigned" | "self-signed" | "trusted-signer" | "invalid";
 

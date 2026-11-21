@@ -10,7 +10,7 @@
 
 ## 1. El Paradigma SDD en DataMesh SDK
 
-DataMesh SDK es la **implementación de referencia de nivel de producción** del estándar Open Knowledge Format (**OKF/ODKF v0.3**). En este repositorio, el código fuente no inventa semántica ni formatos; cada módulo, puerto y adaptador constituye la materialización de los contratos definidos en la especificación normativa upstream (`@context` implícito `https://openknowledgeformat.org/ns/v0.3.jsonld`, traducción biyectiva `W3C + _extras`, gobernanza W3C ODRL 2.2/DPV y despacho multimodal).
+DataMesh SDK es la **implementación de referencia de nivel de producción** del estándar Open Knowledge Format (**OKF/ODKF v0.3**). En este repositorio, el código fuente no inventa semántica ni formatos; cada módulo, puerto y adaptador constituye la materialización de los contratos definidos en la especificación normativa upstream (`@context` implícito `urn:okf:ns:v0.3`, traducción biyectiva `W3C + _extras`, gobernanza W3C ODRL 2.2/DPV y despacho multimodal).
 
 ```mermaid
 flowchart LR

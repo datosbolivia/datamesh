@@ -1,6 +1,7 @@
 import { parquetMetadata, parquetRead } from "hyparquet";
 
-export const OKF_IMPLICIT_CONTEXT = "https://openknowledgeformat.org/ns/v0.3.jsonld";
+export const OKF_IMPLICIT_CONTEXT = "urn:okf:ns:v0.3";
+export const OKF_LOCAL_CONTEXT_PATH = "/.well-known/okf-context.jsonld";
 
 export type AuthenticityStatus = "unsigned" | "self-signed" | "trusted-signer" | "invalid";
 

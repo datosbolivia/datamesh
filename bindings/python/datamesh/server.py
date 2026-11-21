@@ -181,6 +181,41 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps(resp).encode("utf-8"))
             return
 
+        # 1.4 Node-local dereferenceable W3C JSON-LD 1.1 Context (/.well-known/okf-context.jsonld)
+        if path == "/.well-known/okf-context.jsonld":
+            from datamesh.domain.w3c import W3C_STANDARD_NAMESPACES
+            self.send_response(200)
+            self.send_header("Content-Type", "application/ld+json")
+            self._send_cors_headers()
+            self.end_headers()
+            ctx = {"@version": 1.1}
+            ctx.update(W3C_STANDARD_NAMESPACES)
+            ctx.update({
+                "type": "@type",
+                "resource": "@id",
+                "id": "@id",
+                "title": "dcterms:title",
+                "description": "dcterms:description",
+                "license": "dcterms:license",
+                "tags": "dcat:keyword",
+                "contracts": "dcat:conformsTo",
+                "sources": "prov:wasDerivedFrom",
+                "generated": "prov:qualifiedGeneration",
+                "verified": "prov:wasAttributedTo",
+                "policy": "odrl:hasPolicy",
+                "policies": "odrl:hasPolicy",
+                "quality": "dqv:hasQualityMeasurement",
+                "stale_after": "okf:staleAfter",
+                "access_layer": "okf:accessLayer",
+                "exact_match": "skos:exactMatch",
+                "close_match": "skos:closeMatch",
+                "broader": "skos:broader",
+                "spatial": "dcterms:spatial",
+                "temporal": "dcterms:temporal",
+            })
+            self.wfile.write(json.dumps({"@context": ctx}).encode("utf-8"))
+            return
+
         # 1.5 Protocol Discovery & Authentication Specs
         if path in ("/.well-known/datamesh.json", "/.well-known/okf.json"):
             self.send_response(200)
@@ -190,10 +225,19 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
             host_header = self.headers.get("Host") or "127.0.0.1:8000"
             origin = f"http://{host_header}"
             info = {
-                "schema_version": "0.3.0",
+                "@context": "/.well-known/okf-context.jsonld",
+                "context_urn": "urn:okf:ns:v0.3",
+                "schema_version": "0.4.0",
                 "service": "datamesh-server",
-                "version": "0.3.0",
-                "protocol": "OKF/ODKF v0.3",
+                "version": "0.4.0",
+                "protocol": "OKF/ODKF v0.4",
+                "rfc_support": ["RFC-0002"],
+                "layers": ["L0", "L1", "L2"],
+                "modalities": {
+                    "L0": ["static-http-range", "llms-txt", "dcat-jsonld"],
+                    "L1": ["attested-computation", "openapi-3.1", "okf-cli", "mcp-streamable-http"],
+                    "L2": ["governed-sql-post", "ast-allowlist"],
+                },
                 "catalog": {
                     "name": "datamesh_sovereign_node",
                     "title": "DataMesh Sovereign Node",
@@ -207,6 +251,11 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
                     "required": False,
                     "schemes": ["did:github", "openssh", "ed25519"],
                     "handshake_endpoint": "/api/v1/handshake",
+                    "grants_endpoint": "/okf/v1/grants",
+                    "receipt_header": "OKF-Receipt",
+                    "L0": {"type": "none", "required_loa": "LoA-0"},
+                    "L1": {"type": "signed-conformant-request", "required_loa": "LoA-1", "schemes": ["github-id", "orcid", "ed25519"]},
+                    "L2": {"type": "signed-conformant-request", "required_loa": "LoA-2", "schemes": ["did:web", "mtls-rfc8705", "x509-qes"]},
                 },
                 "capabilities": {
                     "search": True,
@@ -217,13 +266,22 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
                     "proxy": True,
                     "granular_policy": True,
                     "openssh_handshake": True,
+                    "layered_access": True,
+                    "signed_grants": True,
                 },
                 "endpoints": {
                     "catalog": "/api/catalog",
                     "query": "/api/query",
                     "sql": "/api/sql",
+                    "grants": "/okf/v1/grants",
                     "mcp": "/mcp",
                     "handshake": "/api/v1/handshake",
+                },
+                "mcp": {
+                    "transport": "streamable-http",
+                    "protocol_version": "2025-03-26",
+                    "supports_elicitation": True,
+                    "context_isolation_required_layers": ["L3"],
                 },
             }
             self.wfile.write(json.dumps(info).encode("utf-8"))
@@ -426,7 +484,19 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
 
         # 2. REST API: POST /api/query (canonical) & POST /api/sql (deprecated alias)
         if path in ("/api/query", "/api/sql"):
+            import base64 as _b64
             from datamesh.domain.errors import UnenforceablePolicyConstraintError
+            from datamesh.domain.layers import (
+                LAYER_L1,
+                LAYER_L2,
+                LAYER_L3,
+                build_policy_consent_challenge,
+                compute_rfc9530_content_digest,
+                meets_loa,
+                parse_access_layer,
+                required_loa_for_layer,
+                sign_okf_receipt,
+            )
             from datamesh.domain.policy import compute_effective_policy, evaluate_query_with_profile
             try:
                 req_json = json.loads(body.decode("utf-8"))
@@ -439,6 +509,40 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
                     self.wfile.write(b'{"error": "Missing \'query\' in request body"}')
                     return
 
+                access_layer = parse_access_layer(req_json.get("access_layer"))
+                if access_layer == LAYER_L1:
+                    self.send_response(403)
+                    self.send_header("Content-Type", "application/json")
+                    self._send_cors_headers()
+                    self.end_headers()
+                    self.wfile.write(json.dumps({
+                        "error_code": "L1_RAW_SQL_PROHIBITED",
+                        "error": "Free-text SQL is prohibited on L1 resources; invoke a sanctioned attested computation or okf-cli contract.",
+                    }).encode("utf-8"))
+                    return
+
+                active_grant = None
+                if access_layer in (LAYER_L2, LAYER_L3):
+                    grant_id = str(req_json.get("grant_id") or self.headers.get("X-OKF-Grant-ID") or "").strip()
+                    grant_store = getattr(self.server, "_okf_grants", {})
+                    grant = grant_store.get(grant_id)
+                    now_ts = time.time()
+                    if not grant or grant.get("revoked") or now_ts > grant.get("expires_ts", 0) or grant.get("used_queries", 0) >= grant.get("max_queries", 0):
+                        challenge = build_policy_consent_challenge(
+                            str(req_json.get("resource_uri") or ""),
+                            access_layer,
+                        )
+                        self.send_response(428)
+                        self.send_header("Content-Type", "application/json")
+                        self._send_cors_headers()
+                        self.end_headers()
+                        self.wfile.write(json.dumps(challenge).encode("utf-8"))
+                        return
+                    if not meets_loa(grant.get("loa", ""), required_loa_for_layer(access_layer)):
+                        raise PolicyViolationError(f"INSUFFICIENT_LOA: layer {access_layer} requires {required_loa_for_layer(access_layer)}")
+                    grant["used_queries"] = int(grant.get("used_queries", 0)) + 1
+                    active_grant = grant
+
                 req_policy = req_json.get("policy")
                 if req_policy is not None:
                     profile = compute_effective_policy(req_policy, {"role": "public", "trust_tier": "unverified"})
@@ -447,14 +551,39 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
                         raise PolicyViolationError(decision.get("reason") or "Query rejected by policy.")
 
                 res = dm.sql(sql_query)
+                resp_bytes = json.dumps(res, default=str).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 if path == "/api/sql":
                     self.send_header("Deprecation", "true")
                     self.send_header("Link", '</api/query>; rel="successor-version"')
+                if access_layer == LAYER_L3:
+                    self.send_header("X-OKF-LLM-Context", "local-only")
+                if active_grant is not None:
+                    node_priv = getattr(self.server, "_okf_node_priv", None)
+                    if node_priv is not None:
+                        seq = getattr(self.server, "_okf_rcpt_seq", 0) + 1
+                        self.server._okf_rcpt_seq = seq
+                        prev_hash = getattr(self.server, "_okf_prev_rcpt_hash", "genesis")
+                        rcpt = sign_okf_receipt(
+                            {
+                                "receipt_id": f"rcpt_{seq:06d}",
+                                "grant_id": active_grant["grant_id"],
+                                "policy_jcs_sha256": active_grant["policy_jcs_sha256"],
+                                "request_digest": compute_rfc9530_content_digest(body),
+                                "response_digest": compute_rfc9530_content_digest(resp_bytes),
+                                "prev_receipt_hash": prev_hash,
+                            },
+                            node_priv,
+                        )
+                        rcpt_raw = json.dumps(rcpt).encode("utf-8")
+                        import hashlib as _hl
+                        self.server._okf_prev_rcpt_hash = "sha256:" + _hl.sha256(rcpt_raw).hexdigest()
+                        rcpt_b64 = _b64.urlsafe_b64encode(rcpt_raw).decode("ascii").rstrip("=")
+                        self.send_header("OKF-Receipt", rcpt_b64)
                 self._send_cors_headers()
                 self.end_headers()
-                self.wfile.write(json.dumps(res, default=str).encode("utf-8"))
+                self.wfile.write(resp_bytes)
             except UnenforceablePolicyConstraintError as e:
                 self.send_response(422)
                 self.send_header("Content-Type", "application/json")
@@ -463,6 +592,104 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
                 self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
             except PolicyViolationError as e:
                 self.send_response(403)
+                self.send_header("Content-Type", "application/json")
+                self._send_cors_headers()
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+            except Exception as e:
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self._send_cors_headers()
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+            return
+
+        # 2.5 RFC-0002 Step 1: Signed Policy Adhesion & Ephemeral Grant Issuance (POST /okf/v1/grants)
+        if path == "/okf/v1/grants":
+            import base64 as _b64
+            import hashlib as _hl
+            import secrets as _sec
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+            from datamesh.domain.crypto import canonicalize_jcs, verify_ed25519_signature
+            from datamesh.domain.errors import UnenforceablePolicyConstraintError
+            from datamesh.domain.layers import (
+                LAYER_L0,
+                LAYER_L1,
+                LOA_1,
+                meets_loa,
+                parse_access_layer,
+                required_loa_for_layer,
+            )
+            try:
+                req_json = json.loads(body.decode("utf-8"))
+                layer = parse_access_layer(req_json.get("access_layer"))
+                if layer == LAYER_L0:
+                    layer = LAYER_L1
+                subject_id = str(req_json.get("subject_id") or "").strip()
+                subject_pub = str(req_json.get("subject_public_key") or "").strip()
+                adhesion = req_json.get("adhesion") or {}
+                sig_hex = str(req_json.get("signature") or "").strip()
+                if not subject_id or not subject_pub or not sig_hex or not isinstance(adhesion, dict):
+                    raise ValueError("subject_id, subject_public_key, adhesion, and signature are required")
+                if not adhesion.get("policy_jcs_sha256") or not adhesion.get("nonce"):
+                    raise ValueError("adhesion.policy_jcs_sha256 and adhesion.nonce are required")
+
+                digest = _hl.sha256(canonicalize_jcs(adhesion)).digest()
+                if not verify_ed25519_signature(subject_pub, digest, sig_hex):
+                    raise ValueError("Invalid cryptographic signature over PolicyAdhesionPayload")
+
+                loa = str(req_json.get("loa") or LOA_1).strip()
+                req_loa = required_loa_for_layer(layer)
+                if not meets_loa(loa, req_loa):
+                    raise PolicyViolationError(f"INSUFFICIENT_LOA: layer {layer} requires {req_loa}, got {loa}")
+
+                max_q = int(req_json.get("max_queries") or 100)
+                if max_q <= 0 or max_q > 1000:
+                    max_q = 100
+                eph_pub = str(adhesion.get("ephemeral_pub_hex") or subject_pub).strip()
+                jkt = _b64.urlsafe_b64encode(_hl.sha256(eph_pub.encode("utf-8")).digest()).decode("ascii").rstrip("=")
+                now_ts = time.time()
+                grant = {
+                    "grant_id": "grt_" + _sec.token_hex(12),
+                    "subject_id": subject_id,
+                    "access_layer": layer,
+                    "loa": loa,
+                    "resource_uri": str(adhesion.get("resource_uri") or ""),
+                    "policy_jcs_sha256": str(adhesion.get("policy_jcs_sha256")),
+                    "dpv_purpose": str(adhesion.get("dpv_purpose") or ""),
+                    "ephemeral_pub_hex": eph_pub,
+                    "cnf_jkt": jkt,
+                    "max_queries": max_q,
+                    "used_queries": 0,
+                    "expires_ts": now_ts + 1800,
+                    "expires_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ts + 1800)),
+                    "revoked": False,
+                }
+                if not hasattr(self.server, "_okf_grants"):
+                    self.server._okf_grants = {}
+                if not hasattr(self.server, "_okf_node_priv"):
+                    self.server._okf_node_priv = Ed25519PrivateKey.generate()
+                self.server._okf_grants[grant["grant_id"]] = grant
+
+                self.send_response(201)
+                self.send_header("Content-Type", "application/json")
+                self._send_cors_headers()
+                self.end_headers()
+                self.wfile.write(json.dumps(grant).encode("utf-8"))
+            except UnenforceablePolicyConstraintError as e:
+                self.send_response(422)
+                self.send_header("Content-Type", "application/json")
+                self._send_cors_headers()
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+            except PolicyViolationError as e:
+                self.send_response(403)
+                self.send_header("Content-Type", "application/json")
+                self._send_cors_headers()
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+            except ValueError as e:
+                self.send_response(401)
                 self.send_header("Content-Type", "application/json")
                 self._send_cors_headers()
                 self.end_headers()

@@ -55,7 +55,7 @@ Garantiza que los datos viajen en formatos estructurados, analizables computacio
 1. **Formato Base Universal y Agnóstico:**
    - Documentos de concepto en **Markdown UTF-8** con bloques delimitados de frontmatter **YAML** (`---`). Si un sistema puede ejecutar `cat` o un parser YAML básico, puede procesar OKF.
 2. **Contratos de Datos Sintácticos y Traducción Biyectiva (`contracts:`, `W3C + _extras`):**
-   - **W3C YAML-LD con `@context` implícito:** `https://openknowledgeformat.org/ns/v0.3.jsonld` mapea frontmatter legible 1:1 hacia DCAT v3, PROV-O, SKOS, ODRL 2.2, DPV, DQV y QUDT.
+   - **W3C YAML-LD con `@context` implícito:** `urn:okf:ns:v0.3` mapea frontmatter legible 1:1 hacia DCAT v3, PROV-O, SKOS, ODRL 2.2, DPV, DQV y QUDT.
    - **Traducción Biyectiva `_extras.<namespace>`:** Conversión sin pérdida entre `okf`, `dcat`, `ckan`, `datapackage`, `stac` y `schema-org` (`translate`, `DataMeshTranslateManifest`, `translateManifest`, `dm_translate`) + puente CLI `--via`.
    - **Frictionless Data Package / Table Schema:** Define tipos estrictos, restricciones y claves foráneas.
    - **OpenAPI 3.1 / `okf-cli` / CWL:** Contratos multimodales (`tabular`, `multidimensional`, `geospatial`, `document`, `graph`, `service_api`, `model`) despachados vía `exec_contract` / `datamesh exec` sin shell (`OE7`).

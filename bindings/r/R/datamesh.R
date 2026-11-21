@@ -2,7 +2,7 @@
 .datamesh_env <- new.env(parent = emptyenv())
 .datamesh_env$lib <- NULL
 .datamesh_env$default_catalog_url <- "https://datosbolivia.github.io/llms.txt"
-.datamesh_env$okf_implicit_context <- "https://openknowledgeformat.org/ns/v0.3.jsonld"
+.datamesh_env$okf_implicit_context <- "urn:okf:ns:v0.3"
 
 .onLoad <- function(libname, pkgname) {
   # Look for compiled Go core shared library libdatamesh.so / libdatamesh.dylib / datamesh.dll

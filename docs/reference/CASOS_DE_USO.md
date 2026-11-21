@@ -22,7 +22,7 @@
 - **Entrada:** URI o URL del nodo (ej. `https://datosbolivia.github.io/raw/nodes/elecciones-bolivia/index.md`).
 - **Comportamiento:**
   1. Obtiene el contenido Markdown del nodo.
-  2. Extrae y parsea el frontmatter YAML-LD según especificación OKF / ODKF v0.3 (`@context` implícito `https://openknowledgeformat.org/ns/v0.3.jsonld`), normalizando CURIEs W3C (`dcterms:*`, `dcat:*`, `prov:*`, `odrl:*`), preservando `_extras` y aceptando alias deprecados v0.2 (`lineage.sources`, `freshness.expires`, `concept_ref`).
+  2. Extrae y parsea el frontmatter YAML-LD según especificación OKF / ODKF v0.3 (`@context` implícito `urn:okf:ns:v0.3`), normalizando CURIEs W3C (`dcterms:*`, `dcat:*`, `prov:*`, `odrl:*`), preservando `_extras` y aceptando alias deprecados v0.2 (`lineage.sources`, `freshness.expires`, `concept_ref`).
   3. Evalúa invariantes de dominio (`PE1`–`PE5`, `OE1`–`OE7`) y autenticidad criptográfica ortogonal (`trust_tier` vs. `authenticity_status` vía `eddsa-jcs-2022`).
   4. Construye y retorna la entidad `domain.DataProduct`.
 
@@ -360,7 +360,7 @@
 - **Actor:** Usuario, pipeline de publicación o Agente IA vía Python (`dm.translate()`), CLI (`datamesh translate`), MCP (`okf_translate_manifest`), C-ABI (`DataMeshTranslateManifest`), TypeScript (`translateManifest`, `translateManifestSync`) o R (`dm_translate`).
 - **Entrada:** Manifiesto o ruta en formato `okf`, `dcat`, `ckan`, `datapackage`, `stac` o `schema-org`, formato destino `to`, formato origen `from_format` (`auto` por defecto) y plugin externo opcional `via`.
 - **Comportamiento:**
-  1. Normaliza el documento de entrada al modelo canónico OKF v0.3 W3C YAML-LD gobernado por `@context` implícito `https://openknowledgeformat.org/ns/v0.3.jsonld` (`OKF_IMPLICIT_CONTEXT`).
+  1. Normaliza el documento de entrada al modelo canónico OKF v0.3 W3C YAML-LD gobernado por `@context` implícito `urn:okf:ns:v0.3` (`OKF_IMPLICIT_CONTEXT`).
   2. Mapea las claves estándar a vocabularios W3C (`dcterms`, `dcat`, `prov`, `skos`, `odrl`, `dpv`, `dqv`, `qudt`) y captura todo atributo específico no mapeado bajo `_extras.<namespace>` (y claves raíz inline).
   3. Serializa al estándar destino rehidratando las claves nativas de `_extras.<target>` o propagando `_extras` en contenedores de extensión (`extras`, `custom`, `x-okf-extras`), garantizando ronda de ida y vuelta sin pérdida ($S_1 \rightarrow \text{OKF} \rightarrow S_1$).
   4. Si se especifica `via` (ej. para XML/binarios como `ISO 19115`, `SDMX` o `DDI`), invoca el binario externo con `shell=False` intercambiando `W3C JSON-LD + _extras` por `stdin`/`stdout`.

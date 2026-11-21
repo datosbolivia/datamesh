@@ -1,4 +1,5 @@
-export declare const OKF_IMPLICIT_CONTEXT = "https://openknowledgeformat.org/ns/v0.3.jsonld";
+export declare const OKF_IMPLICIT_CONTEXT = "urn:okf:ns:v0.3";
+export declare const OKF_LOCAL_CONTEXT_PATH = "/.well-known/okf-context.jsonld";
 export type AuthenticityStatus = "unsigned" | "self-signed" | "trusted-signer" | "invalid";
 export type ResourceNature = "tabular" | "multidimensional" | "geospatial" | "document" | "graph" | "service_api" | "model";
 export interface ResourceTriad {

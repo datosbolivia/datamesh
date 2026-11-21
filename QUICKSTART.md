@@ -1,6 +1,6 @@
 # Guía de Inicio Rápido (Quickstart) — DataMesh SDK
 
-Bienvenido a **DataMesh SDK**, la infraestructura abierta y soberana para consultar, traducir y ejecutar datos abiertos (**OKF / ODKF v0.3**) con soporte para múltiples catálogos descentralizados, perfil W3C YAML-LD (`https://openknowledgeformat.org/ns/v0.3.jsonld`), motor SQL en memoria (**DuckDB**), gobernanza **W3C ODRL 2.2 / DPV** (`zero_microdata`, `min_group_size: 5`) y servidor **Model Context Protocol (MCP)** para agentes de Inteligencia Artificial.
+Bienvenido a **DataMesh SDK**, la infraestructura abierta y soberana para consultar, traducir y ejecutar datos abiertos (**OKF / ODKF v0.3**) con soporte para múltiples catálogos descentralizados, perfil W3C YAML-LD (`urn:okf:ns:v0.3`), motor SQL en memoria (**DuckDB**), gobernanza **W3C ODRL 2.2 / DPV** (`zero_microdata`, `min_group_size: 5`) y servidor **Model Context Protocol (MCP)** para agentes de Inteligencia Artificial.
 
 Repositorio oficial: [https://github.com/datosbolivia/datamesh.git](https://github.com/datosbolivia/datamesh.git)
 

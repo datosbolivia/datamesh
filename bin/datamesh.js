@@ -6,7 +6,7 @@ const dns = require('dns');
 const net = require('net');
 const path = require('path');
 
-const OKF_IMPLICIT_CONTEXT = 'https://openknowledgeformat.org/ns/v0.3.jsonld';
+const OKF_IMPLICIT_CONTEXT = 'urn:okf:ns:v0.3';
 const VERSION = '0.3.0';
 
 function printHelp() {
@@ -622,7 +622,7 @@ function createRequestHandler(options = {}) {
         for (let hop = 0; hop < 5; hop++) {
           fetchResp = await fetchFn(currentUrl, {
             redirect: 'manual',
-            headers: { 'User-Agent': `OKF-Sovereign-Proxy/${VERSION} (+https://openknowledgeformat.org)` },
+            headers: { 'User-Agent': `OKF-Sovereign-Proxy/${VERSION} (+https://github.com/open-knowledge-format/open-knowledge-format)` },
           });
           if (fetchResp.status >= 300 && fetchResp.status < 400) {
             const loc = fetchResp.headers.get('location');

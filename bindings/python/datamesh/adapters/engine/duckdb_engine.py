@@ -75,13 +75,20 @@ class DuckDBQueryEngine(QueryEnginePort):
         resolver_usecase: Optional[Any] = None,
         storage: Optional[Any] = None,
         bridge: Optional[Any] = None,
+        sandboxed: Optional[bool] = None,
     ):
+        self.sandboxed = (
+            bool(sandboxed)
+            if sandboxed is not None
+            else os.environ.get("DATAMESH_SERVER_SANDBOX", "").strip().lower() in ("1", "true", "yes")
+        )
         self.conn = duckdb.connect(database=":memory:")
-        try:
-            self.conn.execute("INSTALL httpfs; LOAD httpfs;")
-            self.conn.execute("SET allow_asterisks_in_http_paths = true;")
-        except Exception:
-            pass
+        if not self.sandboxed:
+            try:
+                self.conn.execute("INSTALL httpfs; LOAD httpfs;")
+                self.conn.execute("SET allow_asterisks_in_http_paths = true;")
+            except Exception:
+                pass
         self.catalog_resolver = catalog_resolver
         self.resolver_usecase = resolver_usecase
         self.storage = storage
@@ -90,6 +97,15 @@ class DuckDBQueryEngine(QueryEnginePort):
         self._registered_views: Dict[str, str] = {}
         self._view_errors: Dict[str, str] = {}
         self._healed_refs: Set[str] = set()
+        self._sandbox_locked: bool = False
+
+    def lock_sandbox(self) -> None:
+        """Locks DuckDB configuration and disables external filesystem/HTTP access (P0-4 server isolation)."""
+        if self._sandbox_locked:
+            return
+        self.conn.execute("SET enable_external_access = false;")
+        self.conn.execute("SET lock_configuration = true;")
+        self._sandbox_locked = True
 
     def set_table_policy(self, table_ref: str, policy: Any) -> None:
         """Sets access policy (allow_all, zero_microdata, deny, or GranularPolicy dict) for a registered table reference."""

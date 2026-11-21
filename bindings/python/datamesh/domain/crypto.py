@@ -340,6 +340,25 @@ def decode_signature_bytes(raw_sig: str) -> bytes:
     raise ValueError("invalid Ed25519 signature encoding or length")
 
 
+def verify_ed25519_signature(public_key: str, message: bytes | str, signature: str) -> bool:
+    """Verify an Ed25519 signature over raw message bytes or UTF-8 string.
+
+    Supports ``did:key:z6Mk...``, ``ssh-ed25519 ...``, 64-char hex, or base64 public
+    keys and hex, base64, or OpenSSH-framed 64-byte signatures. Fails closed (returns
+    ``False``) when the ``cryptography`` library is unavailable or inputs are invalid.
+    """
+    if Ed25519PublicKey is None:
+        return False
+    msg_bytes = message.encode("utf-8") if isinstance(message, str) else bytes(message)
+    try:
+        pub_bytes = resolve_signature_public_key({"public_key": str(public_key or "")})
+        sig_bytes = decode_signature_bytes(str(signature or ""))
+        Ed25519PublicKey.from_public_bytes(pub_bytes).verify(sig_bytes, msg_bytes)
+        return True
+    except Exception:
+        return False
+
+
 def derive_trust_tier(manifest: Dict[str, Any]) -> str:
     """Derive canonical epistemic trust_tier from frontmatter ``verified``.
 

@@ -4,7 +4,7 @@ import json
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from datamesh.domain.errors import PolicyViolationError
+from datamesh.domain.errors import PolicyViolationError, UnenforceablePolicyConstraintError
 
 try:
     import yaml
@@ -136,13 +136,25 @@ def _append_unique(existing: List[str], items: Sequence[str]) -> List[str]:
 
 
 def _extract_odrl_constraints(rule: Dict[str, Any], raw_constraints: Any) -> None:
+    allowed_ops = {"", "eq", "gteq", "gt", "isanyof", "ispartof", "isallof"}
     for c in _as_dict_list(raw_constraints):
         if c.get("and") is not None:
             _extract_odrl_constraints(rule, c["and"])
-        if c.get("or") is not None:
-            _extract_odrl_constraints(rule, c["or"])
-        left = normalize_odrl_token(str(c.get("leftOperand") or ""))
+        if c.get("or") is not None or c.get("xone") is not None:
+            raise UnenforceablePolicyConstraintError(
+                "Disjunctive ODRL logical constraints ('or'/'xone') are not enforceable locally."
+            )
+        op_raw = str(c.get("operator") or "").strip()
+        op = normalize_odrl_token(op_raw)
+        if op not in allowed_ops:
+            raise UnenforceablePolicyConstraintError(
+                f"Unsupported ODRL constraint operator '{op_raw}'."
+            )
+        left_raw = str(c.get("leftOperand") or "").strip()
+        left = normalize_odrl_token(left_raw)
         right = c.get("rightOperand")
+        if not left:
+            continue
         if left in ("kanonymity", "mingroupsize", "min_group_size", "count"):
             try:
                 k = int(float(right))
@@ -156,7 +168,9 @@ def _extract_odrl_constraints(rule: Dict[str, Any], raw_constraints: Any) -> Non
             except (TypeError, ValueError):
                 eps = 0.0
             if eps > 0:
-                rule["epsilon"] = eps
+                raise UnenforceablePolicyConstraintError(
+                    f"Differential privacy constraint ('{left_raw}'={eps}) requires dedicated DP budget ledger engine."
+                )
         elif left in ("personaldata", "piicolumns", "pii_columns"):
             rule["pii_columns"] = _append_unique(list(rule.get("pii_columns") or []), _extract_odrl_strings(right))
         elif left in ("hiddencolumns", "hidden_columns"):
@@ -171,6 +185,10 @@ def _extract_odrl_constraints(rule: Dict[str, Any], raw_constraints: Any) -> Non
             rule["row_filters"] = _append_unique(list(rule.get("row_filters") or []), _extract_odrl_strings(right))
         elif left in ("role", "trusttier", "trust_tier"):
             rule["applies_to"] = _append_unique(list(rule.get("applies_to") or []), _extract_odrl_strings(right))
+        else:
+            raise UnenforceablePolicyConstraintError(
+                f"Unsupported ODRL/DPV leftOperand '{left_raw}'."
+            )
 
 
 def parse_odrl_to_granular_policy(raw_doc: Any) -> Dict[str, Any]:
@@ -343,7 +361,7 @@ def parse_granular_policy(policy: Any) -> Dict[str, Any]:
         }
     if norm in ("", "allow_all"):
         return {"name": "allow_all", "rules": []}
-    return {"name": norm, "rules": []}
+    raise UnenforceablePolicyConstraintError(f"Unknown or unsupported policy profile '{raw_str}'.")
 
 
 def compile_manifest_policies(primary: Any, specs: Optional[Sequence[Any]] = None) -> Dict[str, Any]:
@@ -392,9 +410,9 @@ def compile_manifest_policies(primary: Any, specs: Optional[Sequence[Any]] = Non
 
     for ps in all_specs:
         p_type = str(ps.get("type") or "").strip().lower()
-        if p_type in ("opa", "rego", "xacml"):
-            raise PolicyViolationError(
-                f"policy violation: external policy engine '{ps.get('type')}' requires dedicated external evaluator"
+        if p_type not in ("", "okf_builtin", "odrl", "dpv"):
+            raise UnenforceablePolicyConstraintError(
+                f"external or unsupported policy engine '{ps.get('type')}' requires dedicated external evaluator"
             )
         profile_name = str(ps.get("profile") or "").strip()
         if profile_name:
@@ -406,17 +424,29 @@ def compile_manifest_policies(primary: Any, specs: Optional[Sequence[Any]] = Non
                     r_copy["min_group_size"] = min_k
                 combined_rules.append(r_copy)
         if isinstance(ps.get("rules"), list) and ps["rules"]:
-            combined_rules.extend(r for r in ps["rules"] if isinstance(r, dict))
+            for r in ps["rules"]:
+                if isinstance(r, dict):
+                    if float(r.get("epsilon") or 0) > 0:
+                        raise UnenforceablePolicyConstraintError(
+                            f"rule '{r.get('id', '')}' declares differential privacy epsilon without DP ledger engine"
+                        )
+                    combined_rules.append(r)
         if isinstance(ps.get("inline"), dict) and ps["inline"]:
             try:
                 odrl_gp = parse_odrl_to_granular_policy(ps["inline"])
                 combined_rules.extend(odrl_gp.get("rules", []))
-            except ValueError:
+            except UnenforceablePolicyConstraintError:
+                raise
+            except ValueError as inline_err:
                 if isinstance(ps["inline"].get("rules"), list):
                     combined_rules.extend(ps["inline"]["rules"])
+                else:
+                    raise UnenforceablePolicyConstraintError(
+                        f"unenforceable inline policy payload: {inline_err}"
+                    ) from inline_err
         if (ps.get("path") or ps.get("ref")) and not ps.get("inline") and not ps.get("rules") and not profile_name:
-            raise PolicyViolationError(
-                f"policy violation: external policy '{ps.get('path') or ps.get('ref')}' could not be resolved"
+            raise UnenforceablePolicyConstraintError(
+                f"external policy '{ps.get('path') or ps.get('ref')}' could not be resolved"
             )
 
     return {"name": "combined_manifest_policy", "rules": combined_rules}
@@ -630,18 +660,50 @@ def evaluate_query_with_profile(profile: Dict[str, Any], sql_query: str) -> Dict
             }
 
     if profile.get("aggregate_only"):
+        window_re = re.compile(r"\bOVER\s*\(", re.IGNORECASE)
+        leak_agg_re = re.compile(
+            r"\b(STRING_AGG|GROUP_CONCAT|ARRAY_AGG|LIST|LISTAGG|JSON_GROUP_ARRAY|JSON_AGG|FIRST|LAST|ANY_VALUE|ARG_MIN|ARG_MAX)\s*\(",
+            re.IGNORECASE,
+        )
+        subq_cte_re = re.compile(r"(?:^\s*WITH\b|\(\s*SELECT\b|\bUNION\b)", re.IGNORECASE)
         has_star = bool(_SELECT_STAR_RE.search(sanitized))
         has_agg = bool(_AGGREGATE_FUNC_RE.search(sanitized))
         has_group = bool(_GROUP_BY_RE.search(sanitized))
-        if has_star or (not has_agg and not has_group):
+        has_forbidden = bool(
+            window_re.search(sanitized) or leak_agg_re.search(sanitized) or subq_cte_re.search(sanitized)
+        )
+        has_raw_proj_without_group = False
+        if not has_group and not has_star and not has_forbidden:
+            span_m = re.search(r"\bSELECT\s+(?:DISTINCT\s+)?(.*?)\bFROM\b", sanitized, re.IGNORECASE | re.DOTALL)
+            if span_m:
+                expr_str = span_m.group(1)
+                parts: List[str] = []
+                depth = 0
+                start = 0
+                for idx, ch in enumerate(expr_str):
+                    if ch == "(":
+                        depth += 1
+                    elif ch == ")" and depth > 0:
+                        depth -= 1
+                    elif ch == "," and depth == 0:
+                        parts.append(expr_str[start:idx].strip())
+                        start = idx + 1
+                if expr_str[start:].strip():
+                    parts.append(expr_str[start:].strip())
+                num_lit_re = re.compile(r"^\s*[+-]?\d+(?:\.\d+)?(?:\s+AS\s+[a-zA-Z_][a-zA-Z0-9_]*)?\s*$", re.IGNORECASE)
+                for proj in parts:
+                    if proj and not _AGGREGATE_FUNC_RE.search(proj) and not num_lit_re.match(proj):
+                        has_raw_proj_without_group = True
+                        break
+        if has_star or has_forbidden or has_raw_proj_without_group or (not has_agg and not has_group):
             return {
                 "allowed": False,
                 "policy": "zero_microdata",
                 "reason": (
                     "Dataset access restricted under 'zero_microdata' policy. "
-                    "Raw individual row access (e.g. SELECT *) is prohibited. "
-                    "Query must contain statistical aggregations (COUNT, SUM, AVG, MIN, MAX, GROUP BY) "
-                    "or provide authorized digital signature/credentials."
+                    "Raw individual row access, window functions (OVER), microdata string/array aggregations, "
+                    "and subqueries are prohibited. Query must contain scalar statistical aggregations "
+                    "(COUNT, SUM, AVG, MIN, MAX, GROUP BY) or provide authorized digital signature/credentials."
                 ),
                 "granted_permissions": [],
                 "requires_signature": True,

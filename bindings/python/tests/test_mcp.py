@@ -110,6 +110,7 @@ def test_mcp_semantic_tools_presence_and_call():
     assert "edges" in data
 
 def test_mcp_sql_and_query_insecure_flag(monkeypatch):
+    """P0-1: MCP tools must ignore any LLM-supplied 'insecure' flag and never mutate DATAMESH_INSECURE_TLS."""
     from unittest import mock
     monkeypatch.delenv("DATAMESH_INSECURE_TLS", raising=False)
 
@@ -130,5 +131,5 @@ def test_mcp_sql_and_query_insecure_flag(monkeypatch):
         resp = handle_jsonrpc(req)
         assert resp["id"] == 20
         assert not resp["result"]["isError"]
-        mock_sql.assert_called_once_with("SELECT * FROM 'presupuesto:ingreso'", insecure=True)
-        assert os.environ.get("DATAMESH_INSECURE_TLS") == "1"
+        mock_sql.assert_called_once_with("SELECT * FROM 'presupuesto:ingreso'")
+        assert os.environ.get("DATAMESH_INSECURE_TLS") is None

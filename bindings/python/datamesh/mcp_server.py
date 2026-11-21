@@ -84,10 +84,6 @@ TOOLS = [
                 "include_code_blocks": {
                     "type": "boolean",
                     "description": "Optional: set to true to keep raw Observable JS (```ojs) blocks in description (default: false)."
-                },
-                "insecure": {
-                    "type": "boolean",
-                    "description": "Optional: set to true to bypass TLS certificate verification."
                 }
             },
             "required": ["uri"]
@@ -111,10 +107,6 @@ TOOLS = [
                 "limit": {
                     "type": "integer",
                     "description": "Maximum number of rows to return."
-                },
-                "insecure": {
-                    "type": "boolean",
-                    "description": "Optional: set to true to bypass TLS certificate verification."
                 }
             },
             "required": ["resource_uri"]
@@ -133,10 +125,6 @@ TOOLS = [
                 "sql": {
                     "type": "string",
                     "description": "Alternative alias for sql_query."
-                },
-                "insecure": {
-                    "type": "boolean",
-                    "description": "Optional: set to true to bypass TLS certificate verification (useful for self-signed or unverified government SSL certificates)."
                 }
             },
             "required": ["sql_query"]
@@ -155,10 +143,6 @@ TOOLS = [
                 "sql_query": {
                     "type": "string",
                     "description": "Full ANSI SQL query."
-                },
-                "insecure": {
-                    "type": "boolean",
-                    "description": "Optional: set to true to bypass TLS certificate verification."
                 }
             },
             "required": ["sql"]
@@ -173,10 +157,6 @@ TOOLS = [
                 "uri": {
                     "type": "string",
                     "description": "Resource URI or HTTP URL."
-                },
-                "insecure": {
-                    "type": "boolean",
-                    "description": "Optional: set to true to bypass TLS certificate verification."
                 }
             },
             "required": ["uri"]
@@ -933,9 +913,6 @@ def handle_jsonrpc(request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             elif tool_name == "datamesh_get_dataproduct":
                 uri = args.get("uri", "")
                 include_code_blocks = bool(args.get("include_code_blocks", False))
-                insecure = bool(args.get("insecure", False))
-                if insecure:
-                    os.environ["DATAMESH_INSECURE_TLS"] = "1"
                 data = dict(dm.get(uri))
                 # Remove duplicate raw_content to save agent context window tokens
                 data.pop("raw_content", None)
@@ -960,37 +937,19 @@ def handle_jsonrpc(request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                         return make_tool_error(msg_id, str(guard_err))
                 filters = args.get("filters")
                 limit = args.get("limit")
-                insecure = bool(args.get("insecure", False))
-                if insecure:
-                    os.environ["DATAMESH_INSECURE_TLS"] = "1"
                 try:
-                    data = dm.query(resource_uri, filters=filters, limit=limit, insecure=insecure)
+                    data = dm.query(resource_uri, filters=filters, limit=limit)
                     return make_tool_result(msg_id, data)
                 except Exception as q_err:
-                    err_msg = str(q_err)
-                    if "ssl" in err_msg.lower() or "certificate" in err_msg.lower():
-                        err_msg += (
-                            "\n[TIP] TLS certificate verification failed. Call this tool with "
-                            "\"insecure\": true to bypass certificate verification for this endpoint."
-                        )
-                    return make_tool_error(msg_id, err_msg)
+                    return make_tool_error(msg_id, str(q_err))
 
             elif tool_name in ("datamesh_sql_query", "query_sql"):
                 sql_query = args.get("sql_query") or args.get("sql") or ""
-                insecure = bool(args.get("insecure", False))
-                if insecure:
-                    os.environ["DATAMESH_INSECURE_TLS"] = "1"
                 try:
-                    data = dm.sql(sql_query, insecure=insecure)
+                    data = dm.sql(sql_query)
                     return make_tool_result(msg_id, data)
                 except Exception as sql_err:
-                    err_msg = str(sql_err)
-                    if "ssl" in err_msg.lower() or "certificate" in err_msg.lower():
-                        err_msg += (
-                            "\n[TIP] TLS certificate verification failed. Call this tool with "
-                            "\"insecure\": true to bypass certificate verification for this endpoint."
-                        )
-                    return make_tool_error(msg_id, err_msg)
+                    return make_tool_error(msg_id, str(sql_err))
 
             elif tool_name in ("read_resource", "datamesh_read_resource"):
                 resource_uri = args.get("resource_uri") or args.get("uri") or ""
@@ -1007,9 +966,8 @@ def handle_jsonrpc(request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                     except (ValueError, PermissionError) as guard_err:
                         return make_tool_error(msg_id, str(guard_err))
 
-                insecure = bool(args.get("insecure", False))
                 try:
-                    resolved = dm.resolve_resource(resource_uri, insecure=insecure)
+                    resolved = dm.resolve_resource(resource_uri)
                     if resolved and resolved.local_path and os.path.exists(resolved.local_path):
                         import duckdb
                         local_p = str(resolved.local_path)
@@ -1036,7 +994,11 @@ def handle_jsonrpc(request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                         read_clause = read_expression(local_p)
 
                         limit_clause = f" LIMIT {int(limit)}" if limit else ""
-                        df = duckdb.query(f"SELECT * FROM {read_clause}{limit_clause}").to_df()
+                        conn = duckdb.connect(database=":memory:")
+                        try:
+                            df = conn.execute(f"SELECT * FROM {read_clause}{limit_clause}").fetchdf()
+                        finally:
+                            conn.close()
                         cols = list(df.columns)
                         rows = df.astype(str).values.tolist()
                         return make_tool_result(msg_id, {

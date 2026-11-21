@@ -26,6 +26,11 @@ class PolicyViolationError(DataMeshError):
     pass
 
 
+class UnenforceablePolicyConstraintError(PolicyViolationError):
+    """Raised fail-closed (HTTP 422) when a PolicySpec/ODRL/DPV constraint cannot be enforced locally."""
+    pass
+
+
 class GoCoreUnavailableError(DataMeshError):
     """Raised when Go Core native authority is required but libdatamesh.so cannot be loaded."""
     pass

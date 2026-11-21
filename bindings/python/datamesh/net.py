@@ -135,3 +135,37 @@ def validate_proxy_url(url: str) -> str:
             "(private/loopback hosts are blocked; configure DATAMESH_PROXY_ALLOWED_HOSTS to allow)."
         )
     return url
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Re-validates every HTTP redirect target against SSRF/OE6 policy (max 5 hops)."""
+
+    max_redirections = 5
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved_next = urllib.parse.urljoin(req.full_url, newurl)
+        validate_proxy_url(resolved_next)
+        return super().redirect_request(req, fp, code, msg, headers, resolved_next)
+
+
+def open_safe_url(req: Any, timeout: int = 30) -> Any:
+    """Opens an outbound HTTP/HTTPS URL with OE6 SSRF validation on initial host and every redirect hop."""
+    target = req.full_url if isinstance(req, urllib.request.Request) else str(req)
+    validate_proxy_url(target)
+    opener = urllib.request.build_opener(_SafeRedirectHandler())
+    try:
+        return opener.open(req, timeout=timeout)
+    except urllib.error.URLError as err:
+        if not _is_certificate_error(err):
+            raise
+        if not insecure_tls_enabled():
+            raise RuntimeError(
+                f"TLS certificate verification failed for '{target}'. "
+                "Configure a trusted CA bundle via SSL_CERT_FILE or set DATAMESH_INSECURE_TLS=1 on the host."
+            ) from err
+        unverified_ctx = ssl.create_default_context()
+        unverified_ctx.check_hostname = False
+        unverified_ctx.verify_mode = ssl.CERT_NONE
+        https_handler = urllib.request.HTTPSHandler(context=unverified_ctx)
+        insecure_opener = urllib.request.build_opener(_SafeRedirectHandler(), https_handler)
+        return insecure_opener.open(req, timeout=timeout)

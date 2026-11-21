@@ -7,6 +7,9 @@ import struct
 import tempfile
 import pytest
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives import serialization
+
 from datamesh.adapters.engine.duckdb_engine import DuckDBQueryEngine
 from datamesh.adapters.go_bridge import GoCoreBridge
 from datamesh.domain.errors import PolicyViolationError
@@ -14,16 +17,27 @@ from datamesh.mcp_server import handle_jsonrpc
 from datamesh.server import process_handshake
 
 
-def _make_openssh_key(seed_byte: bytes = b"A") -> str:
-    raw = seed_byte * 32
+def _make_openssh_keypair(seed_byte: bytes = b"A"):
+    priv = Ed25519PrivateKey.from_private_bytes(seed_byte * 32)
+    raw = priv.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
     blob = struct.pack(">I", 11) + b"ssh-ed25519" + struct.pack(">I", len(raw)) + raw
     b64 = base64.b64encode(blob).decode("ascii")
-    return f"ssh-ed25519 {b64} octocat@github"
+    return priv, f"ssh-ed25519 {b64} octocat@github"
+
+
+def _make_openssh_key(seed_byte: bytes = b"A") -> str:
+    _, ssh_line = _make_openssh_keypair(seed_byte)
+    return ssh_line
 
 
 def test_handshake_with_github_did_and_openssh_key():
     bridge = GoCoreBridge("/tmp/libdatamesh.so")
-    ssh_line = _make_openssh_key(b"B")
+    priv, ssh_line = _make_openssh_keypair(b"B")
+    challenge = "okf-handshake-challenge-2026-001"
+    signature = priv.sign(challenge.encode("utf-8")).hex()
 
     granular_policy = {
         "name": "censo_governance",
@@ -49,12 +63,15 @@ def test_handshake_with_github_did_and_openssh_key():
         ],
     }
 
-    # 1. Handshake with matching GitHub DID
+    # 1. Handshake with matching GitHub DID + valid Ed25519 signature over challenge.
+    #    Even if caller requests role='admin', server MUST assign 'analyst' (no privilege escalation).
     payload = {
         "did": "did:github:octocat",
         "public_key": ssh_line,
         "github_keys_raw": ssh_line,
-        "role": "analyst",
+        "challenge": challenge,
+        "signature": signature,
+        "role": "admin",
         "dataset_policy": granular_policy,
     }
 
@@ -71,6 +88,37 @@ def test_handshake_with_github_did_and_openssh_key():
     assert "email" in profile["hashed_columns"]
     assert "gestion >= 2026" in profile["row_filters"]
     assert "rule_analyst_verified" in profile["active_rule_ids"]
+
+
+def test_handshake_rejects_missing_or_invalid_signature():
+    bridge = GoCoreBridge("/tmp/libdatamesh.so")
+    priv, ssh_line = _make_openssh_keypair(b"G")
+    challenge = "okf-handshake-challenge-2026-002"
+
+    # Missing challenge/signature must fail closed
+    with pytest.raises(ValueError, match="challenge and signature are required"):
+        process_handshake(
+            {
+                "did": "did:github:octocat",
+                "public_key": ssh_line,
+                "github_keys_raw": ssh_line,
+            },
+            bridge=bridge,
+        )
+
+    # Wrong signature must fail closed
+    wrong_sig = priv.sign(b"different-challenge").hex()
+    with pytest.raises(ValueError, match="signature verification failed"):
+        process_handshake(
+            {
+                "did": "did:github:octocat",
+                "public_key": ssh_line,
+                "github_keys_raw": ssh_line,
+                "challenge": challenge,
+                "signature": wrong_sig,
+            },
+            bridge=bridge,
+        )
 
 
 def test_handshake_rejects_unauthorized_key():
@@ -102,7 +150,9 @@ def test_handshake_rejects_invalid_did():
 
 
 def test_mcp_handshake_tool():
-    ssh_line = _make_openssh_key(b"F")
+    priv, ssh_line = _make_openssh_keypair(b"F")
+    challenge = "okf-mcp-handshake-2026"
+    signature = priv.sign(challenge.encode("utf-8")).hex()
     req = {
         "jsonrpc": "2.0",
         "id": 101,
@@ -113,7 +163,9 @@ def test_mcp_handshake_tool():
                 "did": "did:github:octocat",
                 "public_key": ssh_line,
                 "github_keys_raw": ssh_line,
-                "role": "analyst",
+                "challenge": challenge,
+                "signature": signature,
+                "role": "admin",
             },
         },
     }
@@ -124,6 +176,7 @@ def test_mcp_handshake_tool():
     content = json.loads(resp["result"]["content"][0]["text"])
     assert content["status"] == "authenticated"
     assert content["identity"]["id"] == "did:github:octocat"
+    assert content["identity"]["role"] == "analyst"
 
 
 def test_duckdb_granular_policy_enforcement():

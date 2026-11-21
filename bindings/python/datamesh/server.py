@@ -91,22 +91,29 @@ def process_handshake(
         if not matched:
             raise ValueError(f"Claimed public key does not match GitHub public keys for user '{username}'.")
 
-        # 2. Verify challenge signature if provided
-        if challenge and signature:
-            valid_sig = False
-            if bridge and bridge.available and pub_key_hex:
-                sig_res = bridge.verify_signature(pub_key_hex, challenge, signature)
-                if isinstance(sig_res, dict) and sig_res.get("valid"):
-                    valid_sig = True
-            else:
-                valid_sig = True  # Mocked fallback
+        # 2. Verify cryptographic challenge signature (fail-closed: mandatory for DID auth; zero mock fallback)
+        if not challenge or not signature:
+            raise ValueError(
+                "Cryptographic challenge and signature are required to authenticate a DID."
+            )
 
-            if not valid_sig:
-                raise ValueError("Cryptographic challenge signature verification failed.")
+        valid_sig = False
+        if bridge and bridge.available and pub_key_hex:
+            sig_res = bridge.verify_signature(pub_key_hex, challenge, signature)
+            if isinstance(sig_res, dict) and sig_res.get("valid"):
+                valid_sig = True
+        else:
+            from datamesh.domain.crypto import verify_ed25519_signature
+            valid_sig = verify_ed25519_signature(pub_key_hex or claimed_pub_key, challenge.encode("utf-8"), signature)
 
+        if not valid_sig:
+            raise ValueError("Cryptographic challenge signature verification failed.")
+
+        # Never trust caller-supplied role (prevents privilege escalation to admin).
+        # Authenticated GitHub DID receives server-assigned role 'analyst' (or 'public' by default).
         identity = {
             "id": did,
-            "role": payload.get("role") or "analyst",
+            "role": "analyst",
             "trust_tier": "machine-confirmed",
             "public_key": pub_key_hex,
         }
@@ -192,7 +199,7 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
                     "title": "DataMesh Sovereign Node",
                     "type": "okf",
                     "catalog_url": f"{origin}/api/catalog",
-                    "api_endpoint": f"{origin}/api/sql",
+                    "api_endpoint": f"{origin}/api/query",
                     "description": "Sovereign DataMesh HTTP, DuckDB SQL & MCP Node",
                 },
                 "auth": {
@@ -213,6 +220,7 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
                 },
                 "endpoints": {
                     "catalog": "/api/catalog",
+                    "query": "/api/query",
                     "sql": "/api/sql",
                     "mcp": "/mcp",
                     "handshake": "/api/v1/handshake",
@@ -256,7 +264,11 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
                     
                     if wants_csv and is_parquet:
                         import duckdb
-                        csv_data = duckdb.query(f"SELECT * FROM {read_expression(local_p)}").to_df().to_csv(index=False).encode("utf-8")
+                        conn = duckdb.connect(database=":memory:")
+                        try:
+                            csv_data = conn.execute(f"SELECT * FROM {read_expression(local_p)}").fetchdf().to_csv(index=False).encode("utf-8")
+                        finally:
+                            conn.close()
                         self.send_response(200)
                         self.send_header("Content-Type", "text/csv; charset=utf-8")
                         self._send_cors_headers()
@@ -268,7 +280,11 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
                         extracted_p, _ = extract_zip_tabular_resource(local_p)
                         if extracted_p:
                             import duckdb
-                            csv_data = duckdb.query(f"SELECT * FROM {read_expression(extracted_p)}").to_df().to_csv(index=False).encode("utf-8")
+                            conn = duckdb.connect(database=":memory:")
+                            try:
+                                csv_data = conn.execute(f"SELECT * FROM {read_expression(extracted_p)}").fetchdf().to_csv(index=False).encode("utf-8")
+                            finally:
+                                conn.close()
                             self.send_response(200)
                             self.send_header("Content-Type", "text/csv; charset=utf-8")
                             self._send_cors_headers()
@@ -350,36 +366,17 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
                 self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
             return
 
-        # 4. REST API: /api/sql?q=...
-        if path == "/api/sql":
-            sql_query = query_params.get("q", [None])[0]
-            if not sql_query:
-                self.send_response(400)
-                self.send_header("Content-Type", "application/json")
-                self._send_cors_headers()
-                self.end_headers()
-                self.wfile.write(b'{"error": "Missing \'q\' SQL query parameter"}')
-                return
-
-            try:
-                res = dm.sql(sql_query)
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self._send_cors_headers()
-                self.end_headers()
-                self.wfile.write(json.dumps(res, default=str).encode("utf-8"))
-            except PolicyViolationError as e:
-                self.send_response(403)
-                self.send_header("Content-Type", "application/json")
-                self._send_cors_headers()
-                self.end_headers()
-                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
-            except Exception as e:
-                self.send_response(500)
-                self.send_header("Content-Type", "application/json")
-                self._send_cors_headers()
-                self.end_headers()
-                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+        # 4. REST API: GET /api/sql is disabled for security (use POST /api/query)
+        if path in ("/api/sql", "/api/query"):
+            self.send_response(405)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Allow", "POST, OPTIONS")
+            if path == "/api/sql":
+                self.send_header("Deprecation", "true")
+                self.send_header("Link", '</api/query>; rel="successor-version"')
+            self._send_cors_headers()
+            self.end_headers()
+            self.wfile.write(b'{"error": "GET SQL queries are disabled for security; use POST /api/query with a JSON body"}')
             return
 
         # Not found
@@ -427,8 +424,10 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
                 self.wfile.write(json.dumps(err_resp).encode("utf-8"))
             return
 
-        # 2. REST API: POST /api/sql
-        if path == "/api/sql":
+        # 2. REST API: POST /api/query (canonical) & POST /api/sql (deprecated alias)
+        if path in ("/api/query", "/api/sql"):
+            from datamesh.domain.errors import UnenforceablePolicyConstraintError
+            from datamesh.domain.policy import compute_effective_policy, evaluate_query_with_profile
             try:
                 req_json = json.loads(body.decode("utf-8"))
                 sql_query = req_json.get("query") or req_json.get("sql")
@@ -440,12 +439,28 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
                     self.wfile.write(b'{"error": "Missing \'query\' in request body"}')
                     return
 
+                req_policy = req_json.get("policy")
+                if req_policy is not None:
+                    profile = compute_effective_policy(req_policy, {"role": "public", "trust_tier": "unverified"})
+                    decision = evaluate_query_with_profile(profile, sql_query)
+                    if not decision.get("allowed", False):
+                        raise PolicyViolationError(decision.get("reason") or "Query rejected by policy.")
+
                 res = dm.sql(sql_query)
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
+                if path == "/api/sql":
+                    self.send_header("Deprecation", "true")
+                    self.send_header("Link", '</api/query>; rel="successor-version"')
                 self._send_cors_headers()
                 self.end_headers()
                 self.wfile.write(json.dumps(res, default=str).encode("utf-8"))
+            except UnenforceablePolicyConstraintError as e:
+                self.send_response(422)
+                self.send_header("Content-Type", "application/json")
+                self._send_cors_headers()
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
             except PolicyViolationError as e:
                 self.send_response(403)
                 self.send_header("Content-Type", "application/json")

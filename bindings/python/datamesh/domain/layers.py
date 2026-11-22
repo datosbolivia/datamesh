@@ -223,13 +223,80 @@ def open_audit_escrow(envelope: Dict[str, str], oversight_priv: Any) -> bytes:
     return AESGCM(aes_key).decrypt(nonce, ct, b"okf-audit-escrow-v1")
 
 
+AUTH_METHOD_NONE = "none"
+AUTH_METHOD_API_KEY = "api_key"
+AUTH_METHOD_OAUTH2 = "oauth2"
+AUTH_METHOD_OIDC = "oidc"
+AUTH_METHOD_ED25519 = "ed25519"
+AUTH_METHOD_SSH_KEY = "ssh_key"
+AUTH_METHOD_MTLS = "mtls"
+AUTH_METHOD_X509_SIGNATURE = "digital_signature_x509"
+AUTH_METHOD_DOCUMENT_APPROVAL = "document_approval"
+
+
+def default_auth_governance_for_layer(layer: str) -> Dict[str, Any]:
+    norm = parse_access_layer(layer)
+    if norm == LAYER_L0:
+        return {"allowed_methods": [AUTH_METHOD_NONE], "allowed_providers": [], "allowed_public_keys": [], "require_signature": False, "require_policy_adhesion": False, "min_loa": LOA_0}
+    if norm == LAYER_L1:
+        return {"allowed_methods": [AUTH_METHOD_OIDC, AUTH_METHOD_OAUTH2, AUTH_METHOD_API_KEY, AUTH_METHOD_ED25519, AUTH_METHOD_SSH_KEY], "allowed_providers": [], "allowed_public_keys": [], "require_signature": False, "require_policy_adhesion": True, "min_loa": LOA_1}
+    if norm == LAYER_L2:
+        return {"allowed_methods": [AUTH_METHOD_OIDC, AUTH_METHOD_OAUTH2, AUTH_METHOD_ED25519, AUTH_METHOD_SSH_KEY, AUTH_METHOD_MTLS, AUTH_METHOD_X509_SIGNATURE, AUTH_METHOD_DOCUMENT_APPROVAL], "allowed_providers": [], "allowed_public_keys": [], "require_signature": False, "require_policy_adhesion": True, "min_loa": LOA_2}
+    return {"allowed_methods": [AUTH_METHOD_X509_SIGNATURE, AUTH_METHOD_MTLS, AUTH_METHOD_SSH_KEY], "allowed_providers": [], "allowed_public_keys": [], "require_signature": True, "require_policy_adhesion": True, "min_loa": LOA_3}
+
+
+def _normalize_authorized_key_hex(raw_key: str) -> str:
+    trimmed = str(raw_key or "").strip()
+    if not trimmed:
+        return ""
+    try:
+        from datamesh.domain.crypto import resolve_signature_public_key
+        return resolve_signature_public_key({"public_key": trimmed}).hex().lower()
+    except Exception:
+        return trimmed.lower()
+
+
+def validate_auth_governance(
+    governance: Dict[str, Any],
+    *,
+    method: str,
+    provider: str = "",
+    is_signed: bool = False,
+    subject_loa: str = LOA_0,
+    presented_public_key: str = "",
+) -> None:
+    """Enforce custodian-configurable auth governance (pluggable OIDC, OAuth2, API key, SSH/Ed25519 keys, mTLS, X.509)."""
+    norm_method = str(method or "").strip().lower()
+    allowed_methods = {str(m).strip().lower() for m in (governance.get("allowed_methods") or [])}
+    if norm_method not in allowed_methods:
+        raise PolicyViolationError(f"AUTH_METHOD_NOT_ALLOWED: auth method '{method}' is not permitted by custodian governance.")
+    allowed_providers = [str(p).strip().lower() for p in (governance.get("allowed_providers") or []) if str(p).strip()]
+    if allowed_providers and norm_method not in (AUTH_METHOD_SSH_KEY, AUTH_METHOD_ED25519):
+        norm_prov = str(provider or "").strip().lower()
+        if not norm_prov or norm_prov not in allowed_providers:
+            raise PolicyViolationError(f"AUTH_PROVIDER_NOT_ALLOWED: provider '{provider}' is not in custodian allowlist.")
+    allowed_keys = [str(k).strip() for k in (governance.get("allowed_public_keys") or []) if str(k).strip()]
+    if allowed_keys and norm_method in (AUTH_METHOD_SSH_KEY, AUTH_METHOD_ED25519):
+        pres_norm = _normalize_authorized_key_hex(presented_public_key)
+        allowed_norm = {_normalize_authorized_key_hex(k) for k in allowed_keys}
+        if not pres_norm or pres_norm not in allowed_norm:
+            raise PolicyViolationError("PUBLIC_KEY_NOT_ALLOWED: presented key is not in custodian allowed_public_keys.")
+    if governance.get("require_signature") and not is_signed:
+        raise PolicyViolationError("SIGNATURE_REQUIRED: custodian governance requires a cryptographically signed request.")
+    min_loa = str(governance.get("min_loa") or "").strip()
+    if min_loa and not meets_loa(subject_loa, min_loa):
+        raise PolicyViolationError(f"INSUFFICIENT_LOA: custodian governance requires {min_loa}, got {subject_loa}.")
+
+
 def build_policy_consent_challenge(
     resource_uri: str,
     access_layer: str,
     policy_jcs_sha256: str = "",
+    auth_governance: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     norm_layer = parse_access_layer(access_layer)
-    req_loa = required_loa_for_layer(norm_layer)
+    gov = auth_governance or default_auth_governance_for_layer(norm_layer)
+    req_loa = str(gov.get("min_loa") or required_loa_for_layer(norm_layer))
     if not policy_jcs_sha256:
         policy_jcs_sha256 = compute_policy_jcs_hash({"access_layer": norm_layer})
     expires = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=10)).strftime(
@@ -240,6 +307,8 @@ def build_policy_consent_challenge(
         "resource_uri": resource_uri,
         "access_layer": norm_layer,
         "required_loa": req_loa,
+        "allowed_auth_methods": list(gov.get("allowed_methods") or []),
+        "allowed_providers": list(gov.get("allowed_providers") or []),
         "policy_jcs_sha256": policy_jcs_sha256,
         "policy_summary": f"Access to {norm_layer} resource requires signed PolicyGrant ({req_loa}).",
         "nonce": "nonce_" + secrets.token_hex(16),

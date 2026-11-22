@@ -289,3 +289,56 @@ def test_rfc0002_mcp_context_isolation_negotiation_and_l3_guard():
         },
     })
     assert l3_allowed["result"].get("isError") is not True
+
+
+def test_rfc0002_custodian_auth_governance_pluggable_methods():
+    from datamesh.domain.layers import (
+        AUTH_METHOD_API_KEY,
+        AUTH_METHOD_OAUTH2,
+        AUTH_METHOD_OIDC,
+        AUTH_METHOD_X509_SIGNATURE,
+        validate_auth_governance,
+    )
+
+    gov_oidc = {
+        "allowed_methods": [AUTH_METHOD_OIDC, AUTH_METHOD_OAUTH2],
+        "allowed_providers": ["bo-ciudadania-digital", "keycloak-mefp"],
+        "require_signature": False,
+        "min_loa": LOA_2,
+    }
+    validate_auth_governance(gov_oidc, method=AUTH_METHOD_OIDC, provider="bo-ciudadania-digital", is_signed=False, subject_loa=LOA_2)
+
+    with pytest.raises(PolicyViolationError, match="AUTH_METHOD_NOT_ALLOWED"):
+        validate_auth_governance(gov_oidc, method=AUTH_METHOD_API_KEY, provider="keycloak-mefp", is_signed=False, subject_loa=LOA_2)
+
+    with pytest.raises(PolicyViolationError, match="AUTH_PROVIDER_NOT_ALLOWED"):
+        validate_auth_governance(gov_oidc, method=AUTH_METHOD_OIDC, provider="github-oidc", is_signed=False, subject_loa=LOA_2)
+
+    gov_strict = {
+        "allowed_methods": [AUTH_METHOD_X509_SIGNATURE],
+        "allowed_providers": ["bo-adsib-ley164"],
+        "require_signature": True,
+        "min_loa": LOA_3,
+    }
+    with pytest.raises(PolicyViolationError, match="SIGNATURE_REQUIRED"):
+        validate_auth_governance(gov_strict, method=AUTH_METHOD_X509_SIGNATURE, provider="bo-adsib-ley164", is_signed=False, subject_loa=LOA_3)
+
+    validate_auth_governance(gov_strict, method=AUTH_METHOD_X509_SIGNATURE, provider="bo-adsib-ley164", is_signed=True, subject_loa=LOA_3)
+
+    # Self-sovereign machine SSH keys (zero external IdP/PKI required)
+    from datamesh.domain.layers import AUTH_METHOD_SSH_KEY, LOA_1
+    k1 = Ed25519PrivateKey.generate().public_key().public_bytes(
+        encoding=serialization.Encoding.Raw, format=serialization.PublicFormat.Raw
+    ).hex()
+    k2 = Ed25519PrivateKey.generate().public_key().public_bytes(
+        encoding=serialization.Encoding.Raw, format=serialization.PublicFormat.Raw
+    ).hex()
+    gov_ssh = {
+        "allowed_methods": [AUTH_METHOD_SSH_KEY],
+        "allowed_public_keys": [k1],
+        "require_signature": True,
+        "min_loa": LOA_1,
+    }
+    validate_auth_governance(gov_ssh, method=AUTH_METHOD_SSH_KEY, is_signed=True, subject_loa=LOA_1, presented_public_key=k1)
+    with pytest.raises(PolicyViolationError, match="PUBLIC_KEY_NOT_ALLOWED"):
+        validate_auth_governance(gov_ssh, method=AUTH_METHOD_SSH_KEY, is_signed=True, subject_loa=LOA_1, presented_public_key=k2)

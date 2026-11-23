@@ -12,8 +12,8 @@ import {
   validateRemoteUrlScheme,
 } from "../dist/index.js";
 
-test("exports OKF v0.3 constants and endpoints", () => {
-  assert.equal(OKF_IMPLICIT_CONTEXT, "urn:okf:ns:v0.3");
+test("exports OKF v0.4 constants and endpoints", () => {
+  assert.equal(OKF_IMPLICIT_CONTEXT, "urn:okf:ns:v0.4");
   assert.equal(CANONICAL_ENDPOINTS.WELL_KNOWN_OKF, "/.well-known/okf.json");
   assert.equal(CANONICAL_ENDPOINTS.WELL_KNOWN_DATAMESH, "/.well-known/datamesh.json");
 });

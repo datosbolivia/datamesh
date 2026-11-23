@@ -23,7 +23,7 @@ from datamesh.domain.w3c import (
     resolve_bundle_root,
     validate_remote_url_scheme,
 )
-from datamesh.net import open_url
+from datamesh.net import open_safe_url as open_url
 from datamesh.usecases.resolve_dataproduct import _hydrate_external_cli_contract
 
 try:
@@ -295,14 +295,62 @@ class ExecuteContractUseCase:
         try:
             with tempfile.NamedTemporaryFile(prefix="okf-contract-prov-", suffix=".jsonl", delete=False) as tf:
                 prov_path = tf.name
-            env = dict(os.environ)
+
+            workdir_spec = str(contract.get("workdir") or "").strip()
+            cwd_str: Optional[str] = None
+            if workdir_spec:
+                norm_wd = workdir_spec.replace("\\", "/")
+                if os.path.isabs(workdir_spec) or norm_wd.startswith("/"):
+                    raise PermissionError(f"OE7-PATH-TRAVERSAL: contract workdir '{workdir_spec}' must be relative to bundle root")
+                cand_wd = (base_dir / norm_wd).resolve()
+                if not is_path_within_root(bundle_root, cand_wd):
+                    raise PermissionError(f"OE7-PATH-TRAVERSAL: contract workdir '{workdir_spec}' escapes bundle root")
+                cwd_str = str(cand_wd)
+
+            env: Dict[str, str] = {}
+            for base_key in ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TMP", "TEMP"):
+                val = os.environ.get(base_key)
+                if val:
+                    env[base_key] = val
             env["OKF_PROVENANCE_OUT"] = prov_path
 
+            for allow_key in contract.get("env_allowlist") or []:
+                k = str(allow_key or "").strip()
+                if not k:
+                    continue
+                upper = k.upper()
+                if upper.startswith(("OKF_", "LD_", "DYLD_")):
+                    continue
+                val = os.environ.get(k)
+                if val:
+                    env[k] = val
+
+            secret_ref = contract.get("secret_ref")
+            if isinstance(secret_ref, dict):
+                for target_k, spec in secret_ref.items():
+                    tk = str(target_k or "").strip()
+                    if not tk or tk.upper().startswith(("OKF_", "LD_", "DYLD_")):
+                        continue
+                    var_name = str(spec or "").strip()
+                    if var_name.lower().startswith("env:"):
+                        var_name = var_name[4:].strip()
+                    if var_name and os.environ.get(var_name):
+                        env[tk] = os.environ[var_name]
+            elif isinstance(secret_ref, str) and secret_ref.strip():
+                var_name = secret_ref.strip()
+                if var_name.lower().startswith("env:"):
+                    var_name = var_name[4:].strip()
+                if var_name and os.environ.get(var_name):
+                    env["OKF_CONTRACT_SECRET"] = os.environ[var_name]
+
+            timeout_sec = max(1, int(contract.get("timeout_seconds") or 60))
             proc = subprocess.run(
                 argv,
                 capture_output=True,
                 text=True,
+                cwd=cwd_str,
                 env=env,
+                timeout=timeout_sec,
                 shell=False,
                 check=False,
             )
@@ -377,6 +425,12 @@ class ExecuteContractUseCase:
         if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
             raise ValueError(f"OE6-INVALID-SCHEME: invalid HTTP contract endpoint '{endpoint}'")
 
+        validated_params: Dict[str, str] = {}
+        body_template = str(contract.get("body_template") or "")
+        method = str(contract.get("method") or ("POST" if body_template.strip() else "GET")).strip().upper()
+        if method not in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"):
+            raise ValueError(f"Unsupported HTTP contract method '{method}'")
+
         query_dict = dict(urllib.parse.parse_qsl(parsed.query, keep_blank_values=True))
         for inp in contract.get("inputs") or contract.get("arguments") or []:
             if not isinstance(inp, dict):
@@ -388,17 +442,63 @@ class ExecuteContractUseCase:
                     raise ValueError(f"missing required API parameter '{p_name}'")
                 continue
             _validate_param_value(inp, val)
-            query_dict[p_name] = val
+            validated_params[p_name] = val
+            if not body_template.strip():
+                query_dict[p_name] = val
+
+        req_data: Optional[bytes] = None
+        if body_template.strip():
+            rendered = body_template
+            is_json_body = rendered.lstrip().startswith(("{", "["))
+            for pk, pv in validated_params.items():
+                sub_val = json.dumps(pv)[1:-1] if is_json_body else pv
+                rendered = rendered.replace("{{" + pk + "}}", sub_val)
+            req_data = rendered.encode("utf-8")
 
         final_url = urllib.parse.urlunsplit(
             (parsed.scheme, parsed.netloc, parsed.path, urllib.parse.urlencode(query_dict), parsed.fragment)
         )
+        headers: Dict[str, str] = {"User-Agent": "okf-core/0.4.1 (Declarative Service Dispatcher)"}
+        raw_headers = contract.get("headers") or {}
+        resolved_secrets: Dict[str, str] = {}
+        secret_ref = contract.get("secret_ref")
+        if isinstance(secret_ref, dict):
+            for hk, spec in secret_ref.items():
+                var_name = str(spec or "").strip()
+                if var_name.lower().startswith("env:"):
+                    var_name = var_name[4:].strip()
+                if var_name and os.environ.get(var_name):
+                    resolved_secrets[str(hk).strip()] = os.environ[var_name]
+        elif isinstance(secret_ref, str) and secret_ref.strip():
+            var_name = secret_ref.strip()
+            if var_name.lower().startswith("env:"):
+                var_name = var_name[4:].strip()
+            if var_name and os.environ.get(var_name):
+                resolved_secrets["Authorization"] = f"Bearer {os.environ[var_name]}"
+
+        if isinstance(raw_headers, dict):
+            for hk, hv in raw_headers.items():
+                val_str = str(hv)
+                for sk, sv in resolved_secrets.items():
+                    val_str = val_str.replace("{{" + sk + "}}", sv).replace("{{secret}}", sv)
+                headers[str(hk)] = val_str
+        for sk, sv in resolved_secrets.items():
+            if sk.lower() == "authorization" and "authorization" not in {k.lower() for k in headers}:
+                headers["Authorization"] = sv if " " in sv else f"Bearer {sv}"
+            elif sk.lower() not in {k.lower() for k in headers}:
+                headers[sk] = sv
+
+        if req_data is not None and "content-type" not in {k.lower() for k in headers}:
+            headers["Content-Type"] = "application/json" if body_template.lstrip().startswith(("{", "[")) else "text/plain; charset=utf-8"
+
         req = urllib.request.Request(
             final_url,
-            headers={"User-Agent": "okf-core/0.3 (Declarative Service Dispatcher)"},
-            method="GET",
+            data=req_data,
+            headers=headers,
+            method=method,
         )
-        with open_url(req, timeout=30) as resp:
+        timeout_sec = max(1, int(contract.get("timeout_seconds") or 30))
+        with open_url(req, timeout=timeout_sec) as resp:
             status_code = getattr(resp, "status", 200)
             body_bytes = resp.read(64 * 1024 * 1024)
             body_text = body_bytes.decode("utf-8", errors="replace")

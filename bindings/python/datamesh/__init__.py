@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional, Sequence, Union
 from pathlib import Path
 from datamesh.core import DataMeshRuntime
 
-__version__ = "0.3.0"
+__version__ = "0.4.1"
 
 _runtime = DataMeshRuntime()
 

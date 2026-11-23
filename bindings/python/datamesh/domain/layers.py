@@ -4,8 +4,10 @@ import base64
 import datetime
 import hashlib
 import hmac
+import json
 import os
 import secrets
+import urllib.parse
 from typing import Any, Dict, Optional, Tuple
 
 from datamesh.domain.crypto import (
@@ -180,11 +182,83 @@ def compute_actor_pseudonym(epoch_key: bytes, subject_id: str) -> str:
 
 
 def _derive_escrow_key(shared_secret: bytes, eph_pub: bytes, recipient_pub: bytes) -> bytes:
-    mac = hmac.new(b"okf-audit-escrow-v1", digestmod=hashlib.sha256)
-    mac.update(shared_secret)
-    mac.update(eph_pub)
-    mac.update(recipient_pub)
-    return mac.digest()
+    """Derive AES-256 key via RFC 5869 HKDF-SHA256 (Extract + Expand)."""
+    prk = hmac.new(eph_pub + recipient_pub, shared_secret, hashlib.sha256).digest()
+    return hmac.new(prk, b"okf-audit-escrow-v1\x01", hashlib.sha256).digest()
+
+
+def compute_ed25519_jkt(pub_bytes: bytes) -> str:
+    """Compute RFC 7638 JWK SHA-256 thumbprint for an Ed25519 OKP public key."""
+    x_b64 = base64.urlsafe_b64encode(pub_bytes).decode("ascii").rstrip("=")
+    canonical_jwk = json.dumps({"crv": "Ed25519", "kty": "OKP", "x": x_b64}, separators=(",", ":"), sort_keys=True)
+    return base64.urlsafe_b64encode(hashlib.sha256(canonical_jwk.encode("utf-8")).digest()).decode("ascii").rstrip("=")
+
+
+def _normalize_htu(raw_url: str) -> str:
+    parsed = urllib.parse.urlparse(str(raw_url or "").strip())
+    if not parsed.scheme or not parsed.netloc:
+        return ""
+    return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}{parsed.path}"
+
+
+def verify_dpop_proof(
+    dpop_jwt: str,
+    method: str,
+    target_uri: str,
+    access_token: str = "",
+    expected_jkt: str = "",
+    now_ts: Optional[float] = None,
+) -> str:
+    """Validate an RFC 9449 EdDSA DPoP JWT and return its jti or raise ValueError."""
+    parts = str(dpop_jwt or "").strip().split(".")
+    if len(parts) != 3:
+        raise ValueError("Invalid DPoP JWT format")
+
+    def _b64dec(s: str) -> bytes:
+        return base64.urlsafe_b64decode(s + "=" * ((4 - len(s) % 4) % 4))
+
+    try:
+        hdr = json.loads(_b64dec(parts[0]).decode("utf-8"))
+        claims = json.loads(_b64dec(parts[1]).decode("utf-8"))
+        sig_bytes = _b64dec(parts[2])
+    except Exception as exc:
+        raise ValueError(f"Malformed DPoP JWT encoding: {exc}") from exc
+
+    if str(hdr.get("typ") or "").lower() != "dpop+jwt" or hdr.get("alg") != "EdDSA":
+        raise ValueError("DPoP header requires typ='dpop+jwt' and alg='EdDSA'")
+    jwk = hdr.get("jwk") or {}
+    if jwk.get("kty") != "OKP" or jwk.get("crv") != "Ed25519" or not jwk.get("x"):
+        raise ValueError("DPoP jwk must be OKP Ed25519")
+    pub_bytes = _b64dec(str(jwk["x"]))
+    if len(pub_bytes) != 32 or len(sig_bytes) != 64:
+        raise ValueError("Invalid Ed25519 key or signature size in DPoP proof")
+    if not verify_ed25519_signature(pub_bytes.hex(), (parts[0] + "." + parts[1]).encode("utf-8"), sig_bytes.hex()):
+        raise ValueError("DPoP signature verification failed")
+
+    actual_jkt = compute_ed25519_jkt(pub_bytes)
+    if expected_jkt and not hmac.compare_digest(actual_jkt, expected_jkt):
+        raise ValueError("DPoP JWK thumbprint mismatch (cnf.jkt)")
+
+    jti = str(claims.get("jti") or "").strip()
+    if not jti:
+        raise ValueError("DPoP jti is required")
+    if str(claims.get("htm") or "").strip().upper() != str(method or "").strip().upper():
+        raise ValueError(f"DPoP htm mismatch: {claims.get('htm')} vs {method}")
+    htu = _normalize_htu(str(claims.get("htu") or ""))
+    expected_htu = _normalize_htu(target_uri)
+    if not htu or (expected_htu and htu != expected_htu):
+        raise ValueError(f"DPoP htu mismatch: {claims.get('htu')} vs {target_uri}")
+
+    cur_ts = now_ts if now_ts is not None else datetime.datetime.now(datetime.timezone.utc).timestamp()
+    iat = int(claims.get("iat") or 0)
+    if abs(cur_ts - iat) > 60:
+        raise ValueError("DPoP iat outside +-60s window")
+
+    if access_token:
+        expected_ath = base64.urlsafe_b64encode(hashlib.sha256(access_token.encode("utf-8")).digest()).decode("ascii").rstrip("=")
+        if not hmac.compare_digest(str(claims.get("ath") or "").strip(), expected_ath):
+            raise ValueError("DPoP ath access token hash mismatch")
+    return jti
 
 
 def seal_audit_escrow(plaintext: bytes, oversight_pub_bytes: bytes) -> Dict[str, str]:
@@ -201,7 +275,7 @@ def seal_audit_escrow(plaintext: bytes, oversight_pub_bytes: bytes) -> Dict[str,
     nonce = os.urandom(12)
     ct = AESGCM(aes_key).encrypt(nonce, plaintext, b"okf-audit-escrow-v1")
     return {
-        "alg": "X25519-HMAC-SHA256-AES256GCM",
+        "alg": "X25519-HKDF-SHA256-AES256GCM",
         "epk": eph_pub_bytes.hex(),
         "nonce": nonce.hex(),
         "ciphertext": ct.hex(),

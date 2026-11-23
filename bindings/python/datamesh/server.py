@@ -8,13 +8,13 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, Optional
 
 import datamesh as dm
 from datamesh.adapters.engine.sql_utils import read_expression
 from datamesh.domain.errors import PolicyViolationError
-from datamesh.net import open_url, validate_proxy_url
+from datamesh.net import open_safe_url, validate_proxy_url
 
 DEFAULT_CORS_ORIGIN = os.environ.get("DATAMESH_CORS_ORIGIN", "*")
 
@@ -28,9 +28,9 @@ def fetch_github_public_keys(username: str, timeout: int = 10) -> str:
         if now - ts < 300:
             return keys
     url = f"https://github.com/{username}.keys"
-    req = urllib.request.Request(url, headers={"User-Agent": "DataMesh-Handshake/0.2.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "DataMesh-Handshake/0.4.1"})
     try:
-        with open_url(req, timeout=timeout) as resp:
+        with open_safe_url(req, timeout=timeout) as resp:
             keys_data = resp.read().decode("utf-8")
         _GH_KEYS_CACHE[username] = (now, keys_data)
         return keys_data
@@ -145,19 +145,93 @@ def process_handshake(
     }
 
 
+_GOV_STORE_INIT_LOCK = threading.Lock()
+
+
+def _is_allowed_mcp_origin(origin: Optional[str]) -> bool:
+    if not origin or not origin.strip():
+        return True
+    low = origin.strip().lower()
+    return low.startswith((
+        "http://localhost",
+        "https://localhost",
+        "http://127.0.0.1",
+        "https://127.0.0.1",
+        "http://[::1]",
+        "https://[::1]",
+    ))
+
+
 class DataMeshServerHandler(BaseHTTPRequestHandler):
     """HTTP Request Handler providing REST API, CORS Proxy, and MCP JSON-RPC 2.0 endpoints."""
 
+    def _gov_store(self):
+        store = getattr(self.server, "_okf_gov_store", None)
+        if store is not None:
+            return store
+        with _GOV_STORE_INIT_LOCK:
+            store = getattr(self.server, "_okf_gov_store", None)
+            if store is None:
+                from datamesh.adapters.storage.sqlite_governance import SQLiteGovernanceStore
+                db_path = os.environ.get("OKF_GOVERNANCE_DB", ":memory:")
+                store = SQLiteGovernanceStore(db_path)
+                self.server._okf_gov_store = store
+                self.server._okf_mcp_sessions = {"default"}
+            return store
+
+    def _mcp_sessions(self) -> set[str]:
+        self._gov_store()
+        return getattr(self.server, "_okf_mcp_sessions", {"default"})
+
+    def _effective_htu(self, path_only: str) -> str:
+        proto = self.headers.get("X-Forwarded-Proto") or "http"
+        host = self.headers.get("Host") or f"{self.server.server_address[0]}:{self.server.server_address[1]}"
+        return f"{proto.lower()}://{host}{path_only}"
 
     def _send_cors_headers(self):
         self.send_header("Access-Control-Allow-Origin", DEFAULT_CORS_ORIGIN)
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+        self.send_header(
+            "Access-Control-Allow-Headers",
+            "Content-Type, Authorization, DPoP, Content-Digest, Signature, Signature-Input, Mcp-Session-Id, X-Requested-With",
+        )
+        self.send_header("Access-Control-Expose-Headers", "OKF-Receipt, Mcp-Session-Id, X-OKF-LLM-Context")
 
     def do_OPTIONS(self):
         self.send_response(200)
         self._send_cors_headers()
         self.end_headers()
+
+    def do_DELETE(self):
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path in ("/mcp", "/rpc"):
+            if not _is_allowed_mcp_origin(self.headers.get("Origin")):
+                self.send_response(403)
+                self.send_header("Content-Type", "application/json")
+                self._send_cors_headers()
+                self.end_headers()
+                self.wfile.write(b'{"error": "Untrusted Origin rejected"}')
+                return
+            sess_id = (self.headers.get("Mcp-Session-Id") or "").strip()
+            if not sess_id:
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self._send_cors_headers()
+                self.end_headers()
+                self.wfile.write(b'{"error": "Mcp-Session-Id header is required for DELETE /mcp"}')
+                return
+            from datamesh.mcp_server import close_mcp_session
+            close_mcp_session(sess_id)
+            self._mcp_sessions().discard(sess_id)
+            self.send_response(204)
+            self._send_cors_headers()
+            self.end_headers()
+            return
+        self.send_response(404)
+        self.send_header("Content-Type", "application/json")
+        self._send_cors_headers()
+        self.end_headers()
+        self.wfile.write(b'{"error": "Endpoint not found"}')
 
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
@@ -175,7 +249,7 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
                 "pong": True,
                 "service": "datamesh-server",
                 "runtime": "python",
-                "version": "0.3.0",
+                "version": "0.4.1",
                 "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             }
             self.wfile.write(json.dumps(resp).encode("utf-8"))
@@ -226,17 +300,18 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
             origin = f"http://{host_header}"
             info = {
                 "@context": "/.well-known/okf-context.jsonld",
-                "context_urn": "urn:okf:ns:v0.3",
-                "schema_version": "0.4.0",
+                "context_urn": "urn:okf:ns:v0.4",
+                "schema_version": "0.4.1",
                 "service": "datamesh-server",
-                "version": "0.4.0",
+                "version": "0.4.1",
                 "protocol": "OKF/ODKF v0.4",
                 "rfc_support": ["RFC-0002"],
-                "layers": ["L0", "L1", "L2"],
+                "layers": ["L0", "L1", "L2", "L3"],
                 "modalities": {
                     "L0": ["static-http-range", "llms-txt", "dcat-jsonld"],
                     "L1": ["attested-computation", "openapi-3.1", "okf-cli", "mcp-streamable-http"],
                     "L2": ["governed-sql-post", "ast-allowlist"],
+                    "L3": ["clean-room-g2g", "audit-escrow"],
                 },
                 "catalog": {
                     "name": "datamesh_sovereign_node",
@@ -247,15 +322,16 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
                     "description": "Sovereign DataMesh HTTP, DuckDB SQL & MCP Node",
                 },
                 "auth": {
-                    "type": "none",
+                    "type": "layered",
                     "required": False,
-                    "schemes": ["did:github", "openssh", "ed25519"],
+                    "schemes": ["did:github", "openssh", "ed25519", "dpop+ed25519"],
                     "handshake_endpoint": "/api/v1/handshake",
                     "grants_endpoint": "/okf/v1/grants",
                     "receipt_header": "OKF-Receipt",
                     "L0": {"type": "none", "required_loa": "LoA-0"},
                     "L1": {"type": "signed-conformant-request", "required_loa": "LoA-1", "schemes": ["github-id", "orcid", "ed25519"]},
-                    "L2": {"type": "signed-conformant-request", "required_loa": "LoA-2", "schemes": ["did:web", "mtls-rfc8705", "x509-qes"]},
+                    "L2": {"type": "dpop+ed25519", "required_loa": "LoA-2", "schemes": ["did:web", "mtls-rfc8705", "x509-qes"]},
+                    "L3": {"type": "dpop+ed25519", "required_loa": "LoA-3", "schemes": ["x509-qes", "mtls-rfc8705"]},
                 },
                 "capabilities": {
                     "search": True,
@@ -273,6 +349,7 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
                     "catalog": "/api/catalog",
                     "query": "/api/query",
                     "sql": "/api/sql",
+                    "attest": "/api/attest",
                     "grants": "/okf/v1/grants",
                     "mcp": "/mcp",
                     "handshake": "/api/v1/handshake",
@@ -285,6 +362,32 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
                 },
             }
             self.wfile.write(json.dumps(info).encode("utf-8"))
+            return
+
+        # 1.6 MCP Streamable HTTP GET SSE endpoint (/mcp)
+        if path in ("/mcp", "/rpc"):
+            if not _is_allowed_mcp_origin(self.headers.get("Origin")):
+                self.send_response(403)
+                self.send_header("Content-Type", "application/json")
+                self._send_cors_headers()
+                self.end_headers()
+                self.wfile.write(b'{"error": "Untrusted Origin rejected"}')
+                return
+            sess_id = (self.headers.get("Mcp-Session-Id") or "").strip()
+            if sess_id and sess_id not in self._mcp_sessions():
+                self.send_response(404)
+                self.send_header("Content-Type", "application/json")
+                self._send_cors_headers()
+                self.end_headers()
+                self.wfile.write(b'{"error": "Unknown MCP session"}')
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self._send_cors_headers()
+            self.end_headers()
+            self.wfile.write(b": okf-mcp-stream\n\n")
+            self.wfile.flush()
             return
 
 
@@ -376,9 +479,9 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
             try:
                 req = urllib.request.Request(
                     target_url,
-                    headers={"User-Agent": "DataMesh-Sovereign-Proxy/0.2.0 (+https://datosbolivia.org)"},
+                    headers={"User-Agent": "DataMesh-Sovereign-Proxy/0.4.1 (+https://github.com/open-knowledge-format/open-knowledge-format)"},
                 )
-                resp_ctx = open_url(req, timeout=30)
+                resp_ctx = open_safe_url(req, timeout=30)
 
                 with resp_ctx as resp:
                     status_code = resp.status
@@ -411,11 +514,25 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
             cat_url = query_params.get("url", [None])[0]
             try:
                 res = dm.discover(cat_url)
+                accept_hdr = (self.headers.get("Accept") or "").lower()
                 self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self._send_cors_headers()
-                self.end_headers()
-                self.wfile.write(json.dumps(res, default=str).encode("utf-8"))
+                self.send_header("Vary", "Accept")
+                if "application/ld+json" in accept_hdr:
+                    self.send_header("Content-Type", "application/ld+json")
+                    payload = {
+                        "@context": "/.well-known/okf-context.jsonld",
+                        "@type": "dcat:Catalog",
+                        "dcterms:title": "OKF Sovereign Catalog",
+                        "dcat:dataset": res if isinstance(res, list) else (res.get("entries") if isinstance(res, dict) else res),
+                    }
+                    self._send_cors_headers()
+                    self.end_headers()
+                    self.wfile.write(json.dumps(payload, default=str).encode("utf-8"))
+                else:
+                    self.send_header("Content-Type", "application/json")
+                    self._send_cors_headers()
+                    self.end_headers()
+                    self.wfile.write(json.dumps(res, default=str).encode("utf-8"))
             except Exception as e:
                 self.send_response(500)
                 self.send_header("Content-Type", "application/json")
@@ -453,10 +570,22 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
 
         # 1. MCP Server / JSON-RPC 2.0 Endpoint (/mcp)
         if path in ("/mcp", "/rpc"):
+            if not _is_allowed_mcp_origin(self.headers.get("Origin")):
+                self.send_response(403)
+                self.send_header("Content-Type", "application/json")
+                self._send_cors_headers()
+                self.end_headers()
+                self.wfile.write(b'{"error": "Untrusted Origin rejected"}')
+                return
             try:
+                import secrets as _sec
                 rpc_req = json.loads(body.decode("utf-8"))
                 from datamesh.mcp_server import handle_jsonrpc
-                rpc_resp = handle_jsonrpc(rpc_req)
+                req_sess = (self.headers.get("Mcp-Session-Id") or "").strip()
+                if rpc_req.get("method") == "initialize" and not req_sess:
+                    req_sess = "mcp_" + _sec.token_hex(12)
+                    self._mcp_sessions().add(req_sess)
+                rpc_resp = handle_jsonrpc(rpc_req, session_id=req_sess or "default")
 
                 if rpc_resp is None:
                     self.send_response(202)
@@ -466,6 +595,8 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
 
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
+                if req_sess:
+                    self.send_header("Mcp-Session-Id", req_sess)
                 self._send_cors_headers()
                 self.end_headers()
                 self.wfile.write(json.dumps(rpc_resp, default=str).encode("utf-8"))
@@ -482,6 +613,18 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
                 self.wfile.write(json.dumps(err_resp).encode("utf-8"))
             return
 
+        # 1.5 L1 Attested Computation stub (501 until v0.5.0 Wasmtime/attested runner)
+        if path == "/api/attest":
+            self.send_response(501)
+            self.send_header("Content-Type", "application/json")
+            self._send_cors_headers()
+            self.end_headers()
+            self.wfile.write(json.dumps({
+                "error_code": "L1_ATTEST_NOT_ENABLED",
+                "error": "L1 attested computation execution is scheduled for v0.5.0",
+            }).encode("utf-8"))
+            return
+
         # 2. REST API: POST /api/query (canonical) & POST /api/sql (deprecated alias)
         if path in ("/api/query", "/api/sql"):
             import base64 as _b64
@@ -491,14 +634,18 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
                 LAYER_L2,
                 LAYER_L3,
                 build_policy_consent_challenge,
+                compute_actor_pseudonym,
                 compute_rfc9530_content_digest,
                 meets_loa,
                 parse_access_layer,
                 required_loa_for_layer,
                 sign_okf_receipt,
+                verify_dpop_proof,
+                verify_rfc9530_content_digest,
             )
             from datamesh.domain.policy import compute_effective_policy, evaluate_query_with_profile
             try:
+                store = self._gov_store()
                 req_json = json.loads(body.decode("utf-8"))
                 sql_query = req_json.get("query") or req_json.get("sql")
                 if not sql_query:
@@ -523,15 +670,88 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
 
                 active_grant = None
                 if access_layer in (LAYER_L2, LAYER_L3):
-                    grant_id = str(req_json.get("grant_id") or self.headers.get("X-OKF-Grant-ID") or "").strip()
-                    grant_store = getattr(self.server, "_okf_grants", {})
-                    grant = grant_store.get(grant_id)
-                    now_ts = time.time()
-                    if not grant or grant.get("revoked") or now_ts > grant.get("expires_ts", 0) or grant.get("used_queries", 0) >= grant.get("max_queries", 0):
-                        challenge = build_policy_consent_challenge(
-                            str(req_json.get("resource_uri") or ""),
-                            access_layer,
+                    auth_hdr = str(self.headers.get("Authorization") or "").strip()
+                    resource_uri = str(req_json.get("resource_uri") or "")
+                    if not auth_hdr:
+                        if self.headers.get("X-OKF-Grant-ID"):
+                            self.send_response(401)
+                            self.send_header("Content-Type", "application/json")
+                            self.send_header("WWW-Authenticate", 'DPoP error="invalid_request", algs="EdDSA"')
+                            self._send_cors_headers()
+                            self.end_headers()
+                            self.wfile.write(json.dumps({"error": "Bare X-OKF-Grant-ID bearer token rejected; send Authorization: DPoP <grant_id>"}).encode("utf-8"))
+                            return
+                        challenge = build_policy_consent_challenge(resource_uri, access_layer)
+                        store.save_nonce(challenge["nonce"], resource_uri, challenge["policy_jcs_sha256"])
+                        self.send_response(428)
+                        self.send_header("Content-Type", "application/json")
+                        self._send_cors_headers()
+                        self.end_headers()
+                        self.wfile.write(json.dumps(challenge).encode("utf-8"))
+                        return
+
+                    if not auth_hdr.lower().startswith("dpop "):
+                        self.send_response(401)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("WWW-Authenticate", 'DPoP error="invalid_token", algs="EdDSA"')
+                        self._send_cors_headers()
+                        self.end_headers()
+                        self.wfile.write(json.dumps({"error": "Authorization header must use DPoP scheme"}).encode("utf-8"))
+                        return
+                    grant_id = auth_hdr[5:].strip()
+                    digest_hdr = str(self.headers.get("Content-Digest") or "").strip()
+                    dpop_hdr = str(self.headers.get("DPoP") or "").strip()
+                    if not digest_hdr or not verify_rfc9530_content_digest(digest_hdr, body):
+                        self.send_response(401)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("WWW-Authenticate", 'DPoP error="invalid_digest", algs="EdDSA"')
+                        self._send_cors_headers()
+                        self.end_headers()
+                        self.wfile.write(json.dumps({"error": "Missing or mismatched RFC 9530 Content-Digest header"}).encode("utf-8"))
+                        return
+                    if not dpop_hdr:
+                        self.send_response(401)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("WWW-Authenticate", 'DPoP error="invalid_dpop_proof", algs="EdDSA"')
+                        self._send_cors_headers()
+                        self.end_headers()
+                        self.wfile.write(json.dumps({"error": "Missing DPoP proof JWT header"}).encode("utf-8"))
+                        return
+
+                    # Look up grant row for JKT before consuming quota
+                    row = store._conn.execute("SELECT * FROM policy_grants WHERE grant_id = ?", (grant_id,)).fetchone()
+                    if row is None:
+                        challenge = build_policy_consent_challenge(resource_uri, access_layer)
+                        store.save_nonce(challenge["nonce"], resource_uri, challenge["policy_jcs_sha256"])
+                        self.send_response(428)
+                        self.send_header("Content-Type", "application/json")
+                        self._send_cors_headers()
+                        self.end_headers()
+                        self.wfile.write(json.dumps(challenge).encode("utf-8"))
+                        return
+
+                    try:
+                        jti = verify_dpop_proof(
+                            dpop_hdr,
+                            "POST",
+                            self._effective_htu(path),
+                            access_token=grant_id,
+                            expected_jkt=str(row["cnf_jkt"]),
                         )
+                        store.record_dpop_jti(jti)
+                    except ValueError as dpop_err:
+                        self.send_response(401)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("WWW-Authenticate", 'DPoP error="invalid_dpop_proof", algs="EdDSA"')
+                        self._send_cors_headers()
+                        self.end_headers()
+                        self.wfile.write(json.dumps({"error": str(dpop_err)}).encode("utf-8"))
+                        return
+
+                    grant = store.consume_grant(grant_id, access_layer, resource_uri)
+                    if not grant:
+                        challenge = build_policy_consent_challenge(resource_uri, access_layer)
+                        store.save_nonce(challenge["nonce"], resource_uri, challenge["policy_jcs_sha256"])
                         self.send_response(428)
                         self.send_header("Content-Type", "application/json")
                         self._send_cors_headers()
@@ -540,12 +760,13 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
                         return
                     if not meets_loa(grant.get("loa", ""), required_loa_for_layer(access_layer)):
                         raise PolicyViolationError(f"INSUFFICIENT_LOA: layer {access_layer} requires {required_loa_for_layer(access_layer)}")
-                    grant["used_queries"] = int(grant.get("used_queries", 0)) + 1
                     active_grant = grant
 
                 req_policy = req_json.get("policy")
                 if req_policy is not None:
                     profile = compute_effective_policy(req_policy, {"role": "public", "trust_tier": "unverified"})
+                    from datamesh.domain.sql_ast import validate_sql_ast
+                    validate_sql_ast(sql_query, profile)
                     decision = evaluate_query_with_profile(profile, sql_query)
                     if not decision.get("allowed", False):
                         raise PolicyViolationError(decision.get("reason") or "Query rejected by policy.")
@@ -560,27 +781,20 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
                 if access_layer == LAYER_L3:
                     self.send_header("X-OKF-LLM-Context", "local-only")
                 if active_grant is not None:
-                    node_priv = getattr(self.server, "_okf_node_priv", None)
-                    if node_priv is not None:
-                        seq = getattr(self.server, "_okf_rcpt_seq", 0) + 1
-                        self.server._okf_rcpt_seq = seq
-                        prev_hash = getattr(self.server, "_okf_prev_rcpt_hash", "genesis")
-                        rcpt = sign_okf_receipt(
-                            {
-                                "receipt_id": f"rcpt_{seq:06d}",
-                                "grant_id": active_grant["grant_id"],
-                                "policy_jcs_sha256": active_grant["policy_jcs_sha256"],
-                                "request_digest": compute_rfc9530_content_digest(body),
-                                "response_digest": compute_rfc9530_content_digest(resp_bytes),
-                                "prev_receipt_hash": prev_hash,
-                            },
-                            node_priv,
-                        )
-                        rcpt_raw = json.dumps(rcpt).encode("utf-8")
-                        import hashlib as _hl
-                        self.server._okf_prev_rcpt_hash = "sha256:" + _hl.sha256(rcpt_raw).hexdigest()
-                        rcpt_b64 = _b64.urlsafe_b64encode(rcpt_raw).decode("ascii").rstrip("=")
-                        self.send_header("OKF-Receipt", rcpt_b64)
+                    actor_pseudo = compute_actor_pseudonym(store.get_or_create_epoch_key(), active_grant.get("subject_id") or "")
+                    signed = store.append_receipt_and_escrow(
+                        sign_okf_receipt,
+                        {
+                            "grant_id": active_grant["grant_id"],
+                            "policy_jcs_sha256": active_grant["policy_jcs_sha256"],
+                            "request_digest": compute_rfc9530_content_digest(body),
+                            "response_digest": compute_rfc9530_content_digest(resp_bytes),
+                        },
+                        actor_pseudo,
+                    )
+                    rcpt_raw = json.dumps(signed).encode("utf-8")
+                    rcpt_b64 = _b64.urlsafe_b64encode(rcpt_raw).decode("ascii").rstrip("=")
+                    self.send_header("OKF-Receipt", rcpt_b64)
                 self._send_cors_headers()
                 self.end_headers()
                 self.wfile.write(resp_bytes)
@@ -606,21 +820,22 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
 
         # 2.5 RFC-0002 Step 1: Signed Policy Adhesion & Ephemeral Grant Issuance (POST /okf/v1/grants)
         if path == "/okf/v1/grants":
-            import base64 as _b64
             import hashlib as _hl
             import secrets as _sec
-            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
             from datamesh.domain.crypto import canonicalize_jcs, verify_ed25519_signature
             from datamesh.domain.errors import UnenforceablePolicyConstraintError
             from datamesh.domain.layers import (
                 LAYER_L0,
                 LAYER_L1,
                 LOA_1,
+                compute_actor_pseudonym,
+                compute_ed25519_jkt,
                 meets_loa,
                 parse_access_layer,
                 required_loa_for_layer,
             )
             try:
+                store = self._gov_store()
                 req_json = json.loads(body.decode("utf-8"))
                 layer = parse_access_layer(req_json.get("access_layer"))
                 if layer == LAYER_L0:
@@ -638,6 +853,12 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
                 if not verify_ed25519_signature(subject_pub, digest, sig_hex):
                     raise ValueError("Invalid cryptographic signature over PolicyAdhesionPayload")
 
+                store.consume_nonce(
+                    str(adhesion["nonce"]),
+                    str(adhesion.get("resource_uri") or ""),
+                    str(adhesion["policy_jcs_sha256"]),
+                )
+
                 loa = str(req_json.get("loa") or LOA_1).strip()
                 req_loa = required_loa_for_layer(layer)
                 if not meets_loa(loa, req_loa):
@@ -647,7 +868,13 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
                 if max_q <= 0 or max_q > 1000:
                     max_q = 100
                 eph_pub = str(adhesion.get("ephemeral_pub_hex") or subject_pub).strip()
-                jkt = _b64.urlsafe_b64encode(_hl.sha256(eph_pub.encode("utf-8")).digest()).decode("ascii").rstrip("=")
+                try:
+                    eph_bytes = bytes.fromhex(eph_pub)
+                except ValueError as exc:
+                    raise ValueError("ephemeral_pub_hex must be hex-encoded Ed25519 public key") from exc
+                if len(eph_bytes) != 32:
+                    raise ValueError("ephemeral_pub_hex must be 32 bytes")
+                jkt = compute_ed25519_jkt(eph_bytes)
                 now_ts = time.time()
                 grant = {
                     "grant_id": "grt_" + _sec.token_hex(12),
@@ -665,11 +892,8 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
                     "expires_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ts + 1800)),
                     "revoked": False,
                 }
-                if not hasattr(self.server, "_okf_grants"):
-                    self.server._okf_grants = {}
-                if not hasattr(self.server, "_okf_node_priv"):
-                    self.server._okf_node_priv = Ed25519PrivateKey.generate()
-                self.server._okf_grants[grant["grant_id"]] = grant
+                actor_pseudo = compute_actor_pseudonym(store.get_or_create_epoch_key(), subject_id)
+                store.save_grant(grant, actor_pseudo)
 
                 self.send_response(201)
                 self.send_header("Content-Type", "application/json")
@@ -739,7 +963,7 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
         sys.stderr.write(f"[datamesh serve] {args[0]} {args[1]} -> {args[2]}\n")
         sys.stderr.flush()
 
-class ReusableHTTPServer(HTTPServer):
+class ReusableHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
 def run_server(host: str = "127.0.0.1", port: int = 8000):
@@ -755,7 +979,7 @@ def run_server(host: str = "127.0.0.1", port: int = 8000):
     sys.stderr.write(f"  - Health:     {addr_display}/health\n")
     sys.stderr.write(f"  - CORS Proxy: {addr_display}/proxy?url=<target_url>\n")
     sys.stderr.write(f"  - REST Cat:   {addr_display}/api/catalog\n")
-    sys.stderr.write(f"  - REST SQL:   {addr_display}/api/sql?q=<sql_query>\n")
+    sys.stderr.write(f"  - REST Query: POST {addr_display}/api/query\n")
     sys.stderr.write(f"  - MCP RPC:    {addr_display}/mcp\n")
     sys.stderr.flush()
 

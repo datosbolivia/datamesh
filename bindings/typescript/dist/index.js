@@ -1,5 +1,5 @@
 import { parquetMetadata, parquetRead } from "hyparquet";
-export const OKF_IMPLICIT_CONTEXT = "urn:okf:ns:v0.3";
+export const OKF_IMPLICIT_CONTEXT = "urn:okf:ns:v0.4";
 export const OKF_LOCAL_CONTEXT_PATH = "/.well-known/okf-context.jsonld";
 export class PolicyViolationError extends Error {
     code;

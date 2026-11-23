@@ -5,7 +5,8 @@ import hashlib
 import http.client
 import json
 import threading
-from http.server import HTTPServer
+import time
+from http.server import ThreadingHTTPServer
 
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -26,6 +27,7 @@ from datamesh.domain.layers import (
     PolicyConsentRequiredError,
     RevocationDataStaleError,
     compute_actor_pseudonym,
+    compute_ed25519_jkt,
     compute_rfc9530_content_digest,
     open_audit_escrow,
     seal_audit_escrow,
@@ -34,6 +36,37 @@ from datamesh.domain.layers import (
     verify_rfc9530_content_digest,
 )
 from datamesh.server import DataMeshServerHandler
+
+
+def _sign_test_dpop_jwt(priv: Ed25519PrivateKey, method: str, htu: str, access_token: str, jti: str) -> str:
+    pub_raw = priv.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    hdr_b = json.dumps({
+        "typ": "dpop+jwt",
+        "alg": "EdDSA",
+        "jwk": {
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "x": base64.urlsafe_b64encode(pub_raw).decode("ascii").rstrip("="),
+        },
+    }).encode("utf-8")
+    ath = base64.urlsafe_b64encode(hashlib.sha256(access_token.encode("utf-8")).digest()).decode("ascii").rstrip("=")
+    payload_b = json.dumps({
+        "jti": jti,
+        "htm": method,
+        "htu": htu,
+        "iat": int(time.time()),
+        "ath": ath,
+    }).encode("utf-8")
+    signing_input = (
+        base64.urlsafe_b64encode(hdr_b).decode("ascii").rstrip("=")
+        + "."
+        + base64.urlsafe_b64encode(payload_b).decode("ascii").rstrip("=")
+    )
+    sig = priv.sign(signing_input.encode("utf-8"))
+    return signing_input + "." + base64.urlsafe_b64encode(sig).decode("ascii").rstrip("=")
 
 
 def test_rfc0002_domain_layer_access_orthogonality():
@@ -123,22 +156,24 @@ def test_rfc0002_audit_escrow_and_pseudonym():
 
 
 def test_rfc0002_http_well_known_l1_block_428_grants_and_receipt():
-    server = HTTPServer(("127.0.0.1", 0), DataMeshServerHandler)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), DataMeshServerHandler)
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        # 1. /.well-known/okf.json v0.4
+        # 1. /.well-known/okf.json v0.4.1
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
         conn.request("GET", "/.well-known/okf.json")
         resp = conn.getresponse()
         wk = json.loads(resp.read().decode("utf-8"))
         assert resp.status == 200
-        assert wk["schema_version"] == "0.4.0"
+        assert wk["schema_version"] == "0.4.1"
         assert wk["@context"] == "/.well-known/okf-context.jsonld"
-        assert wk["context_urn"] == "urn:okf:ns:v0.3"
+        assert wk["context_urn"] == "urn:okf:ns:v0.4"
+        assert wk["auth"]["type"] == "layered"
         assert "RFC-0002" in wk["rfc_support"]
         assert wk["endpoints"]["grants"] == "/okf/v1/grants"
+        assert wk["endpoints"]["attest"] == "/api/attest"
         conn.close()
 
         # 1b. Node-local /.well-known/okf-context.jsonld returns 200 application/ld+json
@@ -148,7 +183,16 @@ def test_rfc0002_http_well_known_l1_block_428_grants_and_receipt():
         ctx_doc = json.loads(resp.read().decode("utf-8"))
         assert resp.status == 200
         assert "application/ld+json" in (resp.getheader("Content-Type") or "")
-        assert ctx_doc["@context"]["@vocab"] == "urn:okf:ns:v0.3#"
+        assert ctx_doc["@context"]["@vocab"] == "urn:okf:ns:v0.4#"
+        conn.close()
+
+        # 1c. POST /api/attest returns 501 L1_ATTEST_NOT_ENABLED
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("POST", "/api/attest", body=b"{}", headers={"Content-Type": "application/json"})
+        resp = conn.getresponse()
+        att_body = json.loads(resp.read().decode("utf-8"))
+        assert resp.status == 501
+        assert att_body["error_code"] == "L1_ATTEST_NOT_ENABLED"
         conn.close()
 
         # 2. L1 raw SQL -> 403 L1_RAW_SQL_PROHIBITED
@@ -215,9 +259,31 @@ def test_rfc0002_http_well_known_l1_block_428_grants_and_receipt():
         grant = json.loads(resp.read().decode("utf-8"))
         assert resp.status == 201, grant
         assert grant["grant_id"].startswith("grt_")
+        assert grant["cnf_jkt"] == compute_ed25519_jkt(bytes.fromhex(pub_hex))
         conn.close()
 
-        # 5. Execute L2 POST /api/query with X-OKF-Grant-ID -> 200 OK + verifiable OKF-Receipt
+        # 4b. Replaying same server challenge nonce on /okf/v1/grants -> 401
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request(
+            "POST",
+            "/okf/v1/grants",
+            body=json.dumps({
+                "subject_id": "did:web:universidad.edu.bo",
+                "subject_public_key": pub_hex,
+                "loa": LOA_2,
+                "access_layer": LAYER_L2,
+                "adhesion": adhesion,
+                "signature": sig_hex,
+                "max_queries": 5,
+            }).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        resp = conn.getresponse()
+        _ = resp.read()
+        assert resp.status == 401
+        conn.close()
+
+        # 5a. Bare X-OKF-Grant-ID bearer MUST be rejected on L2 (401)
         q_raw = json.dumps({"sql": "SELECT 1", "access_layer": "L2", "resource_uri": "okf://bo/censo/personas"}).encode("utf-8")
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
         conn.request(
@@ -225,6 +291,27 @@ def test_rfc0002_http_well_known_l1_block_428_grants_and_receipt():
             "/api/query",
             body=q_raw,
             headers={"Content-Type": "application/json", "X-OKF-Grant-ID": grant["grant_id"]},
+        )
+        resp = conn.getresponse()
+        _ = resp.read()
+        assert resp.status == 401
+        conn.close()
+
+        # 5b. Execute L2 POST /api/query with RFC 9449 DPoP + RFC 9530 Content-Digest -> 200 OK + OKF-Receipt
+        htu = f"http://127.0.0.1:{port}/api/query"
+        dpop_jwt = _sign_test_dpop_jwt(priv, "POST", htu, grant["grant_id"], "py-jti-1")
+        content_digest = compute_rfc9530_content_digest(q_raw)
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request(
+            "POST",
+            "/api/query",
+            body=q_raw,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"DPoP {grant['grant_id']}",
+                "DPoP": dpop_jwt,
+                "Content-Digest": content_digest,
+            },
         )
         resp = conn.getresponse()
         resp_body = resp.read()
@@ -237,6 +324,45 @@ def test_rfc0002_http_well_known_l1_block_428_grants_and_receipt():
         assert rcpt["grant_id"] == grant["grant_id"]
         assert verify_rfc9530_content_digest(rcpt["request_digest"], q_raw) is True
         assert verify_rfc9530_content_digest(rcpt["response_digest"], resp_body) is True
+        conn.close()
+
+        # 5c. Replaying same DPoP jti -> 401
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request(
+            "POST",
+            "/api/query",
+            body=q_raw,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"DPoP {grant['grant_id']}",
+                "DPoP": dpop_jwt,
+                "Content-Digest": content_digest,
+            },
+        )
+        resp = conn.getresponse()
+        _ = resp.read()
+        assert resp.status == 401
+        conn.close()
+
+        # 6. MCP 2025-03-26 session lifecycle over HTTP
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request(
+            "POST",
+            "/mcp",
+            body=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        resp = conn.getresponse()
+        _ = resp.read()
+        sess_id = resp.getheader("Mcp-Session-Id")
+        assert resp.status == 200 and sess_id
+        conn.close()
+
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("DELETE", "/mcp", headers={"Mcp-Session-Id": sess_id})
+        resp = conn.getresponse()
+        _ = resp.read()
+        assert resp.status == 204
         conn.close()
     finally:
         server.shutdown()
@@ -279,7 +405,7 @@ def test_rfc0002_mcp_context_isolation_negotiation_and_l3_guard():
     })
     assert init_with_iso["result"]["capabilities"]["experimental"]["okf"]["host_context_isolation_negotiated"] is True
 
-    l3_allowed = handle_jsonrpc({
+    l3_challenge = handle_jsonrpc({
         "jsonrpc": "2.0",
         "id": 4,
         "method": "tools/call",
@@ -288,7 +414,22 @@ def test_rfc0002_mcp_context_isolation_negotiation_and_l3_guard():
             "arguments": {"sql_query": "SELECT 1 AS n", "access_layer": "L3"},
         },
     })
+    assert l3_challenge["result"].get("isError") is True
+    assert "POLICY_CONSENT_REQUIRED" in l3_challenge["result"]["content"][0]["text"]
+    assert "_meta" in l3_challenge["result"] and "okf_policy_challenge" in l3_challenge["result"]["_meta"]
+
+    l3_allowed = handle_jsonrpc({
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "tools/call",
+        "params": {
+            "name": "datamesh_sql_query",
+            "arguments": {"sql_query": "SELECT 1 AS n", "access_layer": "L3"},
+            "_meta": {"okf_conformant_request": {"grant_id": "grt_test_l3"}},
+        },
+    })
     assert l3_allowed["result"].get("isError") is not True
+    assert l3_allowed["result"]["_meta"]["okf_conformant_grant_id"] == "grt_test_l3"
 
 
 def test_rfc0002_custodian_auth_governance_pluggable_methods():

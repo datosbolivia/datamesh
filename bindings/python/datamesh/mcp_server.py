@@ -19,7 +19,7 @@ except ImportError:
     yaml = None
 
 SERVER_NAME = "datamesh-mcp-server"
-SERVER_VERSION = "0.3.0"
+SERVER_VERSION = "0.4.1"
 
 TOOLS = [
     {
@@ -783,12 +783,19 @@ def build_semantic_context_map(query: str, catalog_url: Optional[str] = None) ->
 
 
 # Tracks negotiated host capability 'okf.context_isolation' per MCP session (RFC-0002 §6).
-_MCP_SESSION_STATE: Dict[str, Any] = {
-    "context_isolation": False,
+_MCP_SESSIONS: Dict[str, Dict[str, Any]] = {
+    "default": {"context_isolation": False},
 }
 
 
-def handle_jsonrpc(request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def close_mcp_session(session_id: str) -> bool:
+    """Deletes an MCP Streamable HTTP session state."""
+    if not session_id or session_id == "default":
+        return False
+    return _MCP_SESSIONS.pop(session_id, None) is not None
+
+
+def handle_jsonrpc(request: Dict[str, Any], session_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
     method = request.get("method")
     # JSON-RPC 2.0 strict conformance: Notifications (missing "id", id is None, or notifications/*)
     # MUST NEVER receive a response object.
@@ -800,13 +807,16 @@ def handle_jsonrpc(request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     ):
         return None
 
+    sess_key = str(session_id or "default")
+    sess_state = _MCP_SESSIONS.setdefault(sess_key, {"context_isolation": False})
+
     msg_id = request.get("id")
     params = request.get("params") or {}
 
     if method == "initialize":
         client_caps = params.get("capabilities") or {}
         exp_caps = client_caps.get("experimental") or {}
-        _MCP_SESSION_STATE["context_isolation"] = bool(
+        sess_state["context_isolation"] = bool(
             exp_caps.get("okf.context_isolation")
             or (client_caps.get("okf") or {}).get("context_isolation")
         )
@@ -823,7 +833,7 @@ def handle_jsonrpc(request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                             "rfc_support": ["RFC-0002"],
                             "context_isolation_required_layers": ["L3"],
                             "supports_elicitation": True,
-                            "host_context_isolation_negotiated": _MCP_SESSION_STATE["context_isolation"],
+                            "host_context_isolation_negotiated": sess_state["context_isolation"],
                         }
                     },
                 },
@@ -917,7 +927,7 @@ def handle_jsonrpc(request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         req_layer = str(args.get("access_layer") or req_meta.get("access_layer") or "").strip().upper()
         if req_layer == "L3":
             host_isolated = bool(
-                _MCP_SESSION_STATE.get("context_isolation")
+                sess_state.get("context_isolation")
                 or req_meta.get("okf_context_isolation")
             )
             if not host_isolated:
@@ -979,9 +989,22 @@ def handle_jsonrpc(request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
             elif tool_name in ("datamesh_sql_query", "query_sql"):
                 sql_query = args.get("sql_query") or args.get("sql") or ""
+                conformant_req = req_meta.get("okf_conformant_request") or {}
+                eff_layer = req_layer or str(conformant_req.get("access_layer") or "L0").strip().upper()
                 try:
+                    if eff_layer == "L1":
+                        return make_tool_error(msg_id, "L1_RAW_SQL_PROHIBITED: Free-text SQL is prohibited on L1")
+                    if eff_layer in ("L2", "L3") and not conformant_req.get("grant_id"):
+                        from datamesh.domain.layers import build_policy_consent_challenge
+                        ch = build_policy_consent_challenge(str(args.get("resource_uri") or ""), eff_layer)
+                        err_resp = make_tool_error(msg_id, "POLICY_CONSENT_REQUIRED")
+                        err_resp["result"]["_meta"] = {"okf_policy_challenge": ch}
+                        return err_resp
                     data = dm.sql(sql_query)
-                    return make_tool_result(msg_id, data)
+                    out = make_tool_result(msg_id, data)
+                    if eff_layer in ("L2", "L3") and conformant_req.get("grant_id"):
+                        out["result"]["_meta"] = {"okf_conformant_grant_id": conformant_req.get("grant_id")}
+                    return out
                 except Exception as sql_err:
                     return make_tool_error(msg_id, str(sql_err))
 

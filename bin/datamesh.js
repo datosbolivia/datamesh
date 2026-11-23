@@ -6,8 +6,8 @@ const dns = require('dns');
 const net = require('net');
 const path = require('path');
 
-const OKF_IMPLICIT_CONTEXT = 'urn:okf:ns:v0.3';
-const VERSION = '0.3.0';
+const OKF_IMPLICIT_CONTEXT = 'urn:okf:ns:v0.4';
+const VERSION = '0.4.1';
 
 function printHelp() {
   console.log(`

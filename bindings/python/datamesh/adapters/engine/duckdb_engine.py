@@ -256,6 +256,15 @@ class DuckDBQueryEngine(QueryEnginePort):
                         or f"Query rejected: Access to '{table_ref}' denied under policy."
                     )
 
+                phys_p = self._registered_views.get(table_ref) or (table_mapping.get(table_ref) if table_mapping else None)
+                from datamesh.domain.sql_ast import validate_sql_ast
+
+                validate_sql_ast(
+                    rewritten_sql,
+                    profile,
+                    allow_secured_star=bool(phys_p and not profile.get("aggregate_only")),
+                )
+
                 # Check hidden columns
                 for col in profile.get("hidden_columns", []):
                     if re.search(r'\b' + re.escape(col) + r'\b', sql_query, re.I):
@@ -304,6 +313,51 @@ class DuckDBQueryEngine(QueryEnginePort):
                     "Re-run with '--insecure' / '-k' or set 'DATAMESH_INSECURE_TLS=1' to proceed."
                 )
             raise RuntimeError(f"DuckDB SQL execution error: {err_msg}") from e
+
+    def execute_sql_sandboxed(
+        self,
+        sql_query: str,
+        table_mapping: Optional[Dict[str, str]] = None,
+        policy: Any = None,
+        identity: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Executes governed SQL in a fresh locked ephemeral :memory: DuckDB connection (RES-P0-05)."""
+        from datamesh.adapters.engine.sql_utils import read_expression
+        from datamesh.domain.sql_ast import validate_sql_ast
+
+        if policy and str(policy).lower() != "allow_all":
+            profile = self._compute_effective_profile(policy, identity)
+            if not profile.get("allowed", True):
+                raise PolicyViolationError(profile.get("reason") or "Access denied under effective policy")
+            validate_sql_ast(sql_query, profile)
+        else:
+            validate_sql_ast(sql_query, {})
+
+        conn = duckdb.connect(database=":memory:")
+        try:
+            conn.execute("SET memory_limit='512MB';")
+            conn.execute("SET threads=1;")
+            for alias, source_path in (table_mapping or {}).items():
+                clean_alias = str(alias).strip()
+                if not re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", clean_alias):
+                    raise ValueError(f"Unsafe table alias {clean_alias!r}")
+                expr = read_expression(str(source_path))
+                conn.execute(f'CREATE OR REPLACE TABLE "{clean_alias}" AS SELECT * FROM {expr}')
+            conn.execute("SET enable_external_access = false;")
+            conn.execute("SET lock_configuration = true;")
+
+            rel = conn.sql(sql_query)
+            if rel is None:
+                return {"columns": [], "rows": [], "row_count": 0}
+            columns = rel.columns
+            rows = rel.fetchall()
+            return {
+                "columns": columns,
+                "rows": [[_normalize_cell_value(cell) for cell in r] for r in rows],
+                "row_count": len(rows),
+            }
+        finally:
+            conn.close()
 
     def register_table(self, table_ref: str, file_path_or_url: str) -> bool:
         """Backward-compatible alias for register_table_aliases."""

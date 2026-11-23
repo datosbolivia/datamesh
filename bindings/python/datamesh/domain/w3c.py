@@ -5,14 +5,14 @@ from pathlib import Path
 import re
 from typing import Any, Dict, Optional, Tuple, Union
 
-# Sovereign, offline-safe W3C JSON-LD @context URN for OKF/ODKF v0.3 (SPEC §14.2, §16.4).
-OKF_IMPLICIT_CONTEXT: str = "urn:okf:ns:v0.3"
+# Sovereign, offline-safe W3C JSON-LD @context URN for OKF/ODKF v0.4 (SPEC §14.2, §16.4).
+OKF_IMPLICIT_CONTEXT: str = "urn:okf:ns:v0.4"
 OKF_LOCAL_CONTEXT_PATH: str = "/.well-known/okf-context.jsonld"
 
-# Canonical W3C and allied vocabularies mapped by the implicit OKF v0.3 @context.
+# Canonical W3C and allied vocabularies mapped by the implicit OKF v0.4 @context.
 W3C_STANDARD_NAMESPACES: Dict[str, str] = {
-    "@vocab": "urn:okf:ns:v0.3#",
-    "okf": "urn:okf:ns:v0.3#",
+    "@vocab": "urn:okf:ns:v0.4#",
+    "okf": "urn:okf:ns:v0.4#",
     "dcat": "http://www.w3.org/ns/dcat#",
     "dcterms": "http://purl.org/dc/terms/",
     "dct": "http://purl.org/dc/terms/",

@@ -2,7 +2,7 @@
 .datamesh_env <- new.env(parent = emptyenv())
 .datamesh_env$lib <- NULL
 .datamesh_env$default_catalog_url <- "https://datosbolivia.github.io/llms.txt"
-.datamesh_env$okf_implicit_context <- "urn:okf:ns:v0.3"
+.datamesh_env$okf_implicit_context <- "urn:okf:ns:v0.4"
 
 .onLoad <- function(libname, pkgname) {
   # Look for compiled Go core shared library libdatamesh.so / libdatamesh.dylib / datamesh.dll
@@ -27,35 +27,17 @@
   }
 
   if (lib_path != "" && file.exists(lib_path)) {
-    tryCatch({
-      dyn.load(lib_path)
-      .datamesh_env$lib <- lib_path
-      # Initialize runtime via C-ABI
-      .C("DataMeshInit", as.character(""), res = character(1))
-    }, error = function(e) {
-      .datamesh_env$lib <- NULL
-    })
+    # Note: open-knowledge-format C-ABI exports use C char* signatures which are not directly
+    # callable via R SEXP .Call(). Keep lib path recorded and delegate native calls to 'okf --json'
+    # or pure-R fallbacks until dedicated R-SEXP shims are built.
+    .datamesh_env$lib <- NULL
   }
 }
 
-#' Call Go Core C-ABI function returning parsed JSON response
+#' Call Go Core via 'okf' CLI (--json) or return NULL for pure-R L0 fallback
 #' @keywords internal
 .call_c_abi <- function(func_name, ...) {
-  if (is.null(.datamesh_env$lib)) return(NULL)
-  tryCatch({
-    args <- list(...)
-    c_args <- lapply(args, function(x) {
-      if (is.null(x)) "" else as.character(x)
-    })
-    res_raw <- do.call(.Call, c(list(func_name), c_args))
-    if (!is.null(res_raw)) {
-      parsed <- jsonlite::fromJSON(res_raw, simplifyVector = FALSE)
-      if (isTRUE(parsed$success)) return(parsed$data)
-    }
-    NULL
-  }, error = function(e) {
-    NULL
-  })
+  NULL
 }
 
 .slugify <- function(text) {

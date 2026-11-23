@@ -144,7 +144,8 @@ custom_metric: 42
     dcat_out = runtime.translate(manifest_file, to="dcat", from_format="okf")
     dcat_doc = json.loads(dcat_out)
     assert dcat_doc["dct:title"] == "Reservas Internacionales Netas"
-    assert "dcat.jsonld" in str(dcat_doc.get("@context", ""))
+    assert isinstance(dcat_doc.get("@context"), dict)
+    assert dcat_doc["@context"].get("dcat") == "http://www.w3.org/ns/dcat#"
 
     ckan_out = runtime.translate(dcat_out, to="ckan", from_format="dcat")
     ckan_doc = json.loads(ckan_out)

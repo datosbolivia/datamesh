@@ -1016,11 +1016,11 @@
     known_dcat <- c(
       "@context", "@type", "@id", "dct:title", "dcterms:title", "title",
       "dct:description", "dcterms:description", "description", "dct:license", "dcterms:license", "license",
-      "owl:versionInfo", "dct:modified", "dcat:keyword", "dcat:theme", "dcat:conformsTo",
+      "owl:versionInfo", "dct:modified", "dcat:keyword", "dcat:theme", "dct:conformsTo", "dcterms:conformsTo", "dcat:conformsTo",
       "prov:wasDerivedFrom", "prov:qualifiedGeneration", "prov:wasAttributedTo",
       "odrl:hasPolicy", "okf:policies", "okf:nature", "okf:status", "okf:staleAfter",
       "okf:dimensions", "okf:semanticFields", "dct:spatial", "dct:temporal",
-      "dqv:hasQualityMeasurement", "prov:wasGeneratedByActivity", "okf:signatures",
+      "dqv:hasQualityMeasurement", "prov:wasGeneratedBy", "prov:wasGeneratedByActivity", "okf:signatures",
       "dcat:distribution", "_extras", "okf:customFields"
     )
     title <- as.character(if (!is.null(raw$`dct:title`)) raw$`dct:title` else if (!is.null(raw$`dcterms:title`)) raw$`dcterms:title` else if (!is.null(raw$title)) raw$title else "dataset")
@@ -1053,7 +1053,7 @@
         tags = raw$`dcat:keyword`,
         dimensions = if (is.list(raw$`okf:dimensions`)) raw$`okf:dimensions` else list(),
         skos = raw$`dcat:theme`,
-        contracts = raw$`dcat:conformsTo`,
+        contracts = if (!is.null(raw$`dct:conformsTo`)) raw$`dct:conformsTo` else if (!is.null(raw$`dcterms:conformsTo`)) raw$`dcterms:conformsTo` else raw$`dcat:conformsTo`,
         sources = raw$`prov:wasDerivedFrom`,
         policy = raw$`odrl:hasPolicy`,
         policies = raw$`okf:policies`,
@@ -1178,7 +1178,23 @@
   if (tgt == "dcat") {
     dcat_type <- if (tolower(mf$type) %in% c("", "dataset")) "dcat:Dataset" else if (tolower(mf$type) == "service") "dcat:DataService" else mf$type
     out <- list(
-      `@context` = "https://www.w3.org/ns/dcat.jsonld",
+      `@context` = list(
+        `@version` = 1.1,
+        `@vocab` = "urn:okf:ns:v0.3#",
+        okf = "urn:okf:ns:v0.3#",
+        dcat = "http://www.w3.org/ns/dcat#",
+        dcterms = "http://purl.org/dc/terms/",
+        dct = "http://purl.org/dc/terms/",
+        prov = "http://www.w3.org/ns/prov#",
+        skos = "http://www.w3.org/2004/02/skos/core#",
+        odrl = "http://www.w3.org/ns/odrl/2/",
+        dpv = "https://w3id.org/dpv#",
+        dqv = "http://www.w3.org/ns/dqv#",
+        qudt = "http://qudt.org/schema/qudt/",
+        owl = "http://www.w3.org/2002/07/owl#",
+        schema = "https://schema.org/",
+        spdx = "http://spdx.org/rdf/terms#"
+      ),
       `@type` = dcat_type,
       `@id` = if (!is.null(mf$resource)) mf$resource else dp$id,
       `dct:title` = mf$title
@@ -1189,7 +1205,7 @@
     if (!is.null(mf$lineage$version)) out$`owl:versionInfo` <- mf$lineage$version
     if (!is.null(mf$tags) && length(mf$tags) > 0L) out$`dcat:keyword` <- mf$tags
     if (!is.null(mf$skos) && length(mf$skos) > 0L) out$`dcat:theme` <- mf$skos
-    if (!is.null(mf$contracts) && length(mf$contracts) > 0L) out$`dcat:conformsTo` <- mf$contracts
+    if (!is.null(mf$contracts) && length(mf$contracts) > 0L) out$`dct:conformsTo` <- mf$contracts
     if (!is.null(mf$sources) && length(mf$sources) > 0L) out$`prov:wasDerivedFrom` <- mf$sources
     if (!is.null(mf$policy)) out$`odrl:hasPolicy` <- mf$policy
     if (!is.null(mf$policies) && length(mf$policies) > 0L) out$`okf:policies` <- mf$policies

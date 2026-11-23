@@ -198,7 +198,7 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
                 "description": "dcterms:description",
                 "license": "dcterms:license",
                 "tags": "dcat:keyword",
-                "contracts": "dcat:conformsTo",
+                "contracts": "dcterms:conformsTo",
                 "sources": "prov:wasDerivedFrom",
                 "generated": "prov:qualifiedGeneration",
                 "verified": "prov:wasAttributedTo",

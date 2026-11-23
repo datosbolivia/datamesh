@@ -5,15 +5,15 @@ import json
 import re
 from typing import Any, Dict, List, Optional
 
-from datamesh.domain.w3c import normalize_w3c_frontmatter, split_concept_document
+from datamesh.domain.w3c import W3C_STANDARD_NAMESPACES, normalize_w3c_frontmatter, split_concept_document
 
 try:
     import yaml
 except ImportError:
     yaml = None  # type: ignore[assignment]
 
-DCAT_CONTEXT = "https://www.w3.org/ns/dcat.jsonld"
-SUPPORTED_TRANSLATION_FORMATS = ("okf", "dcat", "ckan", "datapackage", "stac", "schema-org")
+DCAT_CONTEXT: Dict[str, Any] = {"@version": 1.1, **W3C_STANDARD_NAMESPACES}
+SUPPORTED_TRANSLATION_FORMATS = ("okf", "dcat", "ckan", "ckan-action", "datapackage", "stac", "schema-org")
 
 _FORMAT_ALIASES: Dict[str, str] = {
     "okf": "okf",
@@ -25,6 +25,9 @@ _FORMAT_ALIASES: Dict[str, str] = {
     "w3c-jsonld": "dcat",
     "jsonld": "dcat",
     "ckan": "ckan",
+    "ckan-action": "ckan-action",
+    "ckan-v3": "ckan-action",
+    "ckan-api": "ckan-action",
     "datapackage": "datapackage",
     "frictionless": "datapackage",
     "stac": "stac",
@@ -114,6 +117,8 @@ def detect_manifest_format(raw_text: str) -> str:
         if "stac_version" in raw:
             return "stac"
         ctx = raw.get("@context")
+        if isinstance(ctx, dict):
+            return "dcat"
         if isinstance(ctx, str):
             if "schema.org" in ctx:
                 return "schema-org"
@@ -316,7 +321,39 @@ def _from_datapackage_like(raw_text: str, source_ns: str) -> Dict[str, Any]:
         if isinstance(env_val, dict):
             _restore_okf_envelope(mf, env_val, source_ns)
         elif isinstance(env_val, list):
-            _ensure_extras_ns(mf, source_ns)["ckan_extras_list"] = copy.deepcopy(env_val)
+            ckan_env: Dict[str, Any] = {}
+            raw_ckan_extras: Dict[str, Any] = {}
+            for item in env_val:
+                if not isinstance(item, dict):
+                    continue
+                k = str(item.get("key") or "").strip()
+                if not k:
+                    continue
+                raw_v = item.get("value")
+                dec_v = raw_v
+                if isinstance(raw_v, str):
+                    tr = raw_v.strip()
+                    if (tr.startswith("{") and tr.endswith("}")) or (tr.startswith("[") and tr.endswith("]")) or tr in ("true", "false"):
+                        try:
+                            dec_v = json.loads(tr)
+                        except Exception:
+                            dec_v = raw_v
+                if k.startswith("okf:"):
+                    sub = k[len("okf:") :]
+                    if sub == "extras":
+                        ckan_env["_extras"] = dec_v
+                    elif sub == "custom_fields":
+                        ckan_env["okf_custom_fields"] = dec_v
+                    else:
+                        ckan_env[sub] = dec_v
+                elif k == "x-policy":
+                    ckan_env["policy"] = dec_v
+                else:
+                    raw_ckan_extras[k] = raw_v
+            if ckan_env:
+                _restore_okf_envelope(mf, ckan_env, source_ns)
+            if raw_ckan_extras:
+                _ensure_extras_ns(mf, source_ns)["ckan_extras"] = raw_ckan_extras
 
     for k, v in raw_map.items():
         if k not in known:
@@ -433,6 +470,82 @@ def _to_datapackage_like(dp: Dict[str, Any], target_ns: str) -> str:
     return json.dumps(out, indent=2, ensure_ascii=False)
 
 
+def _to_ckan_action_json(dp: Dict[str, Any]) -> str:
+    mf = dp.get("manifest") or {}
+    title = str(mf.get("title") or "").strip()
+    name = _slugify(title)
+    if dp.get("id") and (not title or mf.get("_extras")):
+        name = str(dp["id"]).strip()
+    ckan_ns = (mf.get("_extras") or {}).get("ckan") or {}
+    if isinstance(ckan_ns, dict) and isinstance(ckan_ns.get("name"), str) and ckan_ns["name"].strip():
+        name = ckan_ns["name"].strip()
+
+    resources: List[Dict[str, Any]] = []
+    for r in dp.get("resources") or []:
+        if not isinstance(r, dict):
+            continue
+        res_obj: Dict[str, Any] = {
+            "name": r.get("name", ""),
+            "url": r.get("path", ""),
+            "format": str(r.get("format") or "").upper(),
+        }
+        if r.get("description"):
+            res_obj["description"] = r["description"]
+        if r.get("bytes_count"):
+            res_obj["size"] = r["bytes_count"]
+        if r.get("hash_sha256"):
+            res_obj["hash"] = r["hash_sha256"]
+        resources.append(res_obj)
+
+    def _encode_val(v: Any) -> str:
+        return v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+
+    extras_kv: Dict[str, str] = {}
+    for key in (
+        "nature", "status", "stale_after", "policy", "policies",
+        "signatures", "dimensions", "skos", "spatial", "temporal", "contracts",
+    ):
+        if mf.get(key) is not None and mf.get(key) != [] and mf.get(key) != "":
+            extras_kv[f"okf:{key}"] = _encode_val(mf[key])
+    if mf.get("custom_fields"):
+        extras_kv["okf:custom_fields"] = _encode_val(mf["custom_fields"])
+    other_extras = {
+        ns: copy.deepcopy(kv)
+        for ns, kv in (mf.get("_extras") or {}).items()
+        if ns != "ckan" and isinstance(kv, dict) and kv
+    }
+    if other_extras:
+        extras_kv["okf:extras"] = _encode_val(other_extras)
+
+    out: Dict[str, Any] = {"name": name, "resources": resources}
+    if title:
+        out["title"] = title
+    desc = _first_non_empty(dp.get("description"), mf.get("description"))
+    if desc:
+        out["notes"] = desc
+    if mf.get("license"):
+        out["license_id"] = mf["license"]
+    lin = mf.get("lineage") or {}
+    if isinstance(lin, dict) and lin.get("version"):
+        out["version"] = lin["version"]
+    if mf.get("tags"):
+        out["tags"] = [{"name": str(t)} for t in mf["tags"] if str(t).strip()]
+
+    root_reserved = {"name", "title", "notes", "license_id", "version", "tags", "resources", "extras"}
+    if isinstance(ckan_ns, dict):
+        if isinstance(ckan_ns.get("ckan_extras"), dict):
+            for k, v in ckan_ns["ckan_extras"].items():
+                extras_kv.setdefault(str(k), _encode_val(v))
+        for k, v in ckan_ns.items():
+            if k in ("ckan_extras", "ckan_extras_list") or k in root_reserved:
+                continue
+            out[k] = copy.deepcopy(v)
+
+    if extras_kv:
+        out["extras"] = [{"key": k, "value": extras_kv[k]} for k in sorted(extras_kv.keys())]
+    return json.dumps(out, indent=2, ensure_ascii=False)
+
+
 def _to_dcat_json(dp: Dict[str, Any]) -> str:
     mf = dp.get("manifest") or {}
     dcat_type = str(mf.get("type") or "").strip()
@@ -446,7 +559,7 @@ def _to_dcat_json(dp: Dict[str, Any]) -> str:
     theme = list(mf.get("skos") or []) or list(mf.get("dimensions") or [])
 
     out: Dict[str, Any] = {
-        "@context": DCAT_CONTEXT,
+        "@context": copy.deepcopy(DCAT_CONTEXT),
         "@type": dcat_type,
     }
     id_val = _first_non_empty(mf.get("resource"), dp.get("id"))
@@ -470,7 +583,7 @@ def _to_dcat_json(dp: Dict[str, Any]) -> str:
         "exact_match": "skos:exactMatch",
         "close_match": "skos:closeMatch",
         "broader": "skos:broader",
-        "contracts": "dcat:conformsTo",
+        "contracts": "dct:conformsTo",
         "sources": "prov:wasDerivedFrom",
         "generated": "prov:qualifiedGeneration",
         "verified": "prov:wasAttributedTo",
@@ -492,7 +605,7 @@ def _to_dcat_json(dp: Dict[str, Any]) -> str:
         if mf.get(src_k):
             out[tgt_k] = copy.deepcopy(mf[src_k])
     if isinstance(lin, dict) and lin.get("transformations"):
-        out["prov:wasGeneratedByActivity"] = copy.deepcopy(lin["transformations"])
+        out["prov:wasGeneratedBy"] = copy.deepcopy(lin["transformations"])
 
     dists: List[Dict[str, Any]] = []
     for r in dp.get("resources") or []:
@@ -541,6 +654,8 @@ def _from_dcat_json(raw_text: str) -> Dict[str, Any]:
         "skos:exactMatch",
         "skos:closeMatch",
         "skos:broader",
+        "dct:conformsTo",
+        "dcterms:conformsTo",
         "dcat:conformsTo",
         "prov:wasDerivedFrom",
         "prov:qualifiedGeneration",
@@ -555,6 +670,7 @@ def _from_dcat_json(raw_text: str) -> Dict[str, Any]:
         "dct:spatial",
         "dct:temporal",
         "dqv:hasQualityMeasurement",
+        "prov:wasGeneratedBy",
         "prov:wasGeneratedByActivity",
         "okf:signatures",
         "dcat:distribution",
@@ -581,7 +697,7 @@ def _from_dcat_json(raw_text: str) -> Dict[str, Any]:
         "skos:exactMatch": "exact_match",
         "skos:closeMatch": "close_match",
         "skos:broader": "broader",
-        "dcat:conformsTo": "contracts",
+        "dct:conformsTo": "contracts",
         "prov:wasDerivedFrom": "sources",
         "prov:qualifiedGeneration": "generated",
         "prov:wasAttributedTo": "verified",
@@ -602,11 +718,18 @@ def _from_dcat_json(raw_text: str) -> Dict[str, Any]:
     for src_k, tgt_k in reverse_map.items():
         if raw.get(src_k) is not None:
             mf[tgt_k] = copy.deepcopy(raw[src_k])
+    if "contracts" not in mf:
+        for legacy_k in ("dcterms:conformsTo", "dcat:conformsTo"):
+            if raw.get(legacy_k) is not None:
+                mf["contracts"] = copy.deepcopy(raw[legacy_k])
+                break
 
     lineage: Dict[str, Any] = {}
     if raw.get("owl:versionInfo"):
         lineage["version"] = raw["owl:versionInfo"]
-    if raw.get("prov:wasGeneratedByActivity"):
+    if raw.get("prov:wasGeneratedBy"):
+        lineage["transformations"] = copy.deepcopy(raw["prov:wasGeneratedBy"])
+    elif raw.get("prov:wasGeneratedByActivity"):
         lineage["transformations"] = copy.deepcopy(raw["prov:wasGeneratedByActivity"])
     if raw.get("dct:modified"):
         lineage["updated_at"] = raw["dct:modified"]
@@ -871,7 +994,7 @@ def import_manifest(raw_text: str, source_format: str = "auto", fallback_id: str
         return _parse_okf_markdown(raw_text, fallback_id)
     if norm_src == "dcat":
         return _from_dcat_json(raw_text)
-    if norm_src == "ckan":
+    if norm_src == "ckan" or norm_src == "ckan-action":
         return _from_datapackage_like(raw_text, "ckan")
     if norm_src == "datapackage":
         return _from_datapackage_like(raw_text, "frictionless")
@@ -887,8 +1010,8 @@ def export_manifest(dp: Dict[str, Any], target_format: str = "dcat") -> str:
 
     Args:
         dp: Canonical DataProduct dictionary.
-        target_format: Output format (``okf``, ``dcat``, ``ckan``, ``datapackage``,
-            ``stac``, ``schema-org``).
+        target_format: Output format (``okf``, ``dcat``, ``ckan``, ``ckan-action``,
+            ``datapackage``, ``stac``, ``schema-org``).
 
     Returns:
         Formatted JSON or OKF Markdown string preserving ``_extras.<ns>`` and custom keys.
@@ -910,6 +1033,8 @@ def export_manifest(dp: Dict[str, Any], target_format: str = "dcat") -> str:
         return _to_dcat_json(dp)
     if norm_tgt == "ckan":
         return _to_datapackage_like(dp, "ckan")
+    if norm_tgt == "ckan-action":
+        return _to_ckan_action_json(dp)
     if norm_tgt == "datapackage":
         return _to_datapackage_like(dp, "frictionless")
     if norm_tgt == "stac":

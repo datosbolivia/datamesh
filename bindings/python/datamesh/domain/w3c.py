@@ -22,6 +22,7 @@ W3C_STANDARD_NAMESPACES: Dict[str, str] = {
     "dpv": "https://w3id.org/dpv#",
     "dqv": "http://www.w3.org/ns/dqv#",
     "qudt": "http://qudt.org/schema/qudt/",
+    "owl": "http://www.w3.org/2002/07/owl#",
     "schema": "https://schema.org/",
     "spdx": "http://spdx.org/rdf/terms#",
 }

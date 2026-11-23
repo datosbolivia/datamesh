@@ -692,3 +692,4 @@ export declare class DataMeshMcpClient {
 }
 export declare const datameshMcp: DataMeshMcpClient;
 export * from "./lineage.js";
+export * from "./search.js";

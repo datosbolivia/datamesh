@@ -470,6 +470,7 @@ Autoridad normativa: **ADR 0028**, **ADR 0033** y [`open-knowledge-format/SPEC.m
 | **`QueryEnginePort` & `InteractionPort`** | `DuckDBQueryEngine`, `InMemTabularQueryEngine`, `GoCoreQueryEngine`, `exec_contract` | Ejecución ANSI SQL, despacho seguro `okf-cli` (`argv`, `shell=False`) y contratos HTTP/OpenAPI/SPARQL (`OE6`). |
 | **`FormatTranslatorPort`** | `DataMeshTranslateManifest` (C-ABI), `datamesh.translate`, `translateManifest`, `translateManifestSync`, `dm_translate` | Traducción biyectiva `W3C + _extras` entre `okf`, `dcat`, `ckan`, `datapackage`, `stac`, `schema-org` y plugins `--via`. |
 | **`TrustVerifierPort`** | `SSHKeyTrustAdapter`, `GitHubDIDVerifier`, `HashlibChecksumAdapter`, `VerifyConceptSignatures` | Verificación criptográfica `eddsa-jcs-2022` (Ed25519 / `did:key` / `ssh-ed25519` / `did:github`) -> `AuthenticityStatus`. |
+| **`SearchPort`** | `TypesenseSearchAdapter`, `SQLiteFTS5SearchAdapter`, `InMemSearchAdapter` (Go, Python, TS, R) | Indexación y búsqueda facetada con tolerancia tipográfica sobre nodos del grafo KG v2 y cuerpos textuales (`law`, `news`, `document`) bajo aislamiento `RFC-0002` (`L3` bloqueado *fail-closed*, `L0` por defecto). |
 
 ### 15.3 Bundles de Validación FAIR Bolivianos
 El SDK incorpora 4 bundles canónicos en `examples/bundles/` como banco de pruebas empírico:
@@ -487,3 +488,11 @@ El SDK incorpora 4 bundles canónicos en `examples/bundles/` como banco de prueb
 | **TypeScript / WASM** | `translateManifest`, `translateManifestSync`, `OKF_IMPLICIT_CONTEXT`, `AuthenticityStatus`, `ResourceNature` | Normalización CURIE W3C YAML-LD, traducción biyectiva vía WASM/TS, modalidades multimodales y tipado estricto de autenticidad. |
 | **R (`datamesh`)** | `dm_translate` | Puente C-ABI hacia `DataMeshTranslateManifest` con fallback puro en R (`jsonlite`), preservación `_extras` y sondeo `/.well-known/okf.json`. |
 | **Node CLI (`bin/datamesh.js`)** | `/.well-known/okf.json`, `okf_translate_manifest` en `/mcp` | Descubrimiento v0.3, proxy `/proxy` endurecido con `OE6` + guardia SSRF DNS/IP privada (`403`) y traducción MCP. |
+
+## 17. Puerto Hexagonal de Búsqueda (`SearchPort`: Typesense / SQLite FTS5 / InMem) (ADR 0034)
+
+Autoridad normativa: **ADR 0034**.
+
+- **Puerto (`SearchPort`):** Define `index`, `search`, `delete` y `health` en Go Core (`ports/outbound/search.go`), Python (`datamesh.ports.search.SearchPort`), TypeScript (`SearchPort`) y R (`datamesh_search_adapter_*`).
+- **Auto-configuración en `DataMeshRuntime`:** Usa `TypesenseSearchAdapter` si existen `TYPESENSE_URL` y `TYPESENSE_API_KEY`; de lo contrario inicializa `SQLiteFTS5SearchAdapter` embebido en `search_index.db` (`WAL`, cero infraestructura).
+- **Seguridad `RFC-0002`:** `ValidateSearchDocument` / `validate_search_document` rechaza *fail-closed* documentos `access_layer="L3"` (`L3_INDEXING_PROHIBITED`), mientras las consultas aplican `allowed_layers=["L0"]` por defecto (incluyendo `GET/POST /api/search` en `httpserver`).

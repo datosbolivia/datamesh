@@ -26,6 +26,11 @@ from datamesh.adapters.resolvers.http import HttpAdapter
 from datamesh.adapters.resolvers.kaggle import KaggleAdapter
 from datamesh.adapters.resolvers.local_file import LocalFileAdapter
 from datamesh.adapters.resolvers.s3 import S3Adapter
+from datamesh.adapters.search import (
+    InMemSearchAdapter,
+    SQLiteFTS5SearchAdapter,
+    TypesenseSearchAdapter,
+)
 from datamesh.adapters.storage.local_storage import LocalStorageManager
 from datamesh.adapters.storage.sqlite_lineage import SQLiteLineageStore
 from datamesh.adapters.storage.s3_storage import S3StorageAdapter
@@ -40,6 +45,7 @@ from datamesh.domain.models import (
     LineageGraph,
 )
 from datamesh.ports.resolver import ResourceAdapterPort
+from datamesh.ports.search import SearchPort
 from datamesh.usecases.create_datapackage import CreateDataPackageUseCase
 from datamesh.usecases.datapackage_io import load_datapackage, save_datapackage
 from datamesh.usecases.dataset_lineage import DatasetLineageUseCase
@@ -51,6 +57,7 @@ from datamesh.usecases.publish_dataset import PublishDatasetUseCase
 from datamesh.usecases.query_resource import QueryResourceUseCase
 from datamesh.usecases.resolve_dataproduct import ResolveDataProductUseCase
 from datamesh.usecases.resolve_resource import ResolveAndCacheResourceUseCase
+from datamesh.usecases.search_knowledge import SearchKnowledgeUseCase
 from datamesh.usecases.semantic_alignment import SemanticAlignmentUseCase
 from datamesh.usecases.translate_manifest import TranslateManifestUseCase
 from datamesh.usecases.exec_contract import ExecuteContractUseCase
@@ -138,6 +145,20 @@ class DataMeshRuntime:
             resolve_dataproduct_usecase=self._resolve_dataproduct,
         )
 
+        ts_url = (os.environ.get("TYPESENSE_URL") or "").strip()
+        ts_key = (os.environ.get("TYPESENSE_API_KEY") or "").strip()
+        if ts_url and ts_key:
+            ts_col = (os.environ.get("TYPESENSE_COLLECTION") or "okf_knowledge").strip()
+            self._search_adapter: SearchPort = TypesenseSearchAdapter(
+                base_url=ts_url,
+                api_key=ts_key,
+                collection=ts_col,
+            )
+        else:
+            search_db = Path(self._storage.metadata_db_path).with_name("search_index.db")
+            self._search_adapter = SQLiteFTS5SearchAdapter(db_path=search_db)
+        self._search_usecase = SearchKnowledgeUseCase(self._search_adapter)
+
     @property
     def lineage_store(self) -> SQLiteLineageStore:
         """Embedded SQLite operational execution lineage store (metadata.db)."""
@@ -179,6 +200,51 @@ class DataMeshRuntime:
     @property
     def go_engine(self) -> GoCoreQueryEngine:
         return self._go_engine
+
+    def get_search_adapter(self) -> SearchPort:
+        """Returns the active SearchPort adapter (Typesense or embedded SQLite FTS5)."""
+        return self._search_adapter
+
+    def set_search_adapter(self, adapter: SearchPort) -> None:
+        """Replaces the active SearchPort adapter (e.g. Typesense, InMem, SQLite FTS5)."""
+        self._search_adapter = adapter
+        self._search_usecase.set_adapter(adapter)
+
+    def index_documents(self, docs: Sequence[Any]) -> int:
+        """Indexes canonical SearchDocuments (fail-closed on access_layer=L3)."""
+        return self._search_usecase.index_documents(docs)
+
+    def index_bundle(self, bundle_dir: Union[str, Path]) -> int:
+        """Walks a local OKF bundle directory and indexes all non-L3 nodes."""
+        return self._search_usecase.index_bundle(bundle_dir)
+
+    def search_knowledge(
+        self,
+        query: Any,
+        *,
+        doc_kinds: Optional[Sequence[str]] = None,
+        domains: Optional[Sequence[str]] = None,
+        natures: Optional[Sequence[str]] = None,
+        tags: Optional[Sequence[str]] = None,
+        allowed_layers: Optional[Sequence[str]] = None,
+        facet_by: Optional[Sequence[str]] = None,
+        limit: int = 20,
+        offset: int = 0,
+        typo_tolerance: bool = True,
+    ) -> Any:
+        """Searches Knowledge Graph nodes and textual corpora via the active SearchPort."""
+        return self._search_usecase.search(
+            query,
+            doc_kinds=doc_kinds,
+            domains=domains,
+            natures=natures,
+            tags=tags,
+            allowed_layers=allowed_layers,
+            facet_by=facet_by,
+            limit=limit,
+            offset=offset,
+            typo_tolerance=typo_tolerance,
+        )
 
     def get_engine(self, engine_name: Optional[str] = None) -> Any:
         """Returns a configured query engine by name ('duckdb', 'inmem', 'go')."""

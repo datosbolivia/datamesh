@@ -377,3 +377,14 @@
   3. Valida tipos de parámetros (`string`, `integer`, `number`, `boolean`) declarados en `inputs[]`.
   4. Para contratos CLI (`okf-cli`/`owl-cli`), verifica contención de ruta `OE7` respecto a la raíz del bundle y ejecuta mediante slice discreto `argv` (`shell=False`, prohibiendo `sh -c`); para contratos HTTP/OpenAPI/SPARQL, aplica guardia de esquema URL `OE6` (`http`/`https`) y protecciones SSRF.
   5. Retorna la salida estructurada del contrato junto con código de salida y metadatos de acción/formato.
+
+---
+
+## CU-37: Indexación y Búsqueda Full-Text + Grafo de Conocimiento vía `SearchPort` (`SearchKnowledgeUseCase` / Typesense / FTS5)
+
+- **Actor:** Analista, portal web o Agente IA vía Go (`SearchKnowledgeUseCase`, `GET/POST /api/search`), Python (`dm.index_documents()`, `dm.index_bundle()`, `dm.search_knowledge()`, `dm.set_search_adapter()`), TypeScript (`TypesenseSearchAdapter`, `InMemSearchAdapter`) o R (`dm_index()`, `dm_search_docs()`).
+- **Entrada:** Colección de `SearchDocument` o directorio de bundle OKF (`law`, `news`, `document`, `dataset`, `concept`, `service`, `cli_tool`), más `SearchQuery` con filtros (`doc_kinds`, `domains`, `allowed_layers`, `facet_by`, `typo_tolerance`).
+- **Comportamiento:**
+  1. Valida cada documento de forma *fail-closed*, rechazando con `L3_INDEXING_PROHIBITED` (`ErrL3IndexingProhibited` / `L3IndexingProhibitedError`) cualquier documento con `access_layer="L3"` (y omitiendo nodos `L3` durante `index_bundle`).
+  2. Indexa vía el adaptador configurado (`TypesenseSearchAdapter` REST v1 con NDJSON upsert, `SQLiteFTS5SearchAdapter` BM25 embebido o `InMemSearchAdapter`).
+  3. Normaliza tildes/mayúsculas, aplica `allowed_layers=["L0"]` por defecto en consultas públicas y devuelve `SearchResult` con hits ponderados, snippets resaltados y conteos de facetas.

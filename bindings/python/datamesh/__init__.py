@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import unicodedata
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Sequence, Union
 from pathlib import Path
 from datamesh.core import DataMeshRuntime
 
@@ -48,6 +48,54 @@ def search(keyword: str, catalog_url: Optional[str] = None) -> List[Dict[str, An
         if all(tok in haystack for tok in tokens):
             matched.append(e)
     return matched
+
+
+def get_search_adapter() -> SearchPort:
+    """Return the active SearchPort adapter (Typesense or SQLite FTS5)."""
+    return _runtime.get_search_adapter()
+
+
+def set_search_adapter(adapter: SearchPort) -> None:
+    """Configure a custom SearchPort backend (e.g. TypesenseSearchAdapter, InMemSearchAdapter)."""
+    _runtime.set_search_adapter(adapter)
+
+
+def index_documents(docs: Sequence[Union[SearchDocument, Dict[str, Any]]]) -> int:
+    """Index canonical SearchDocuments (KG nodes, laws, news) into the active SearchPort."""
+    return _runtime.index_documents(docs)
+
+
+def index_bundle(bundle_dir: Union[str, Path]) -> int:
+    """Extract and index all non-L3 documents from an OKF bundle directory."""
+    return _runtime.index_bundle(bundle_dir)
+
+
+def search_knowledge(
+    query: Union[SearchQuery, str],
+    *,
+    doc_kinds: Optional[Sequence[str]] = None,
+    domains: Optional[Sequence[str]] = None,
+    natures: Optional[Sequence[str]] = None,
+    tags: Optional[Sequence[str]] = None,
+    allowed_layers: Optional[Sequence[str]] = None,
+    facet_by: Optional[Sequence[str]] = None,
+    limit: int = 20,
+    offset: int = 0,
+    typo_tolerance: bool = True,
+) -> SearchResult:
+    """Full-text & Knowledge Graph search across KG nodes, laws, and news via SearchPort."""
+    return _runtime.search_knowledge(
+        query,
+        doc_kinds=doc_kinds,
+        domains=domains,
+        natures=natures,
+        tags=tags,
+        allowed_layers=allowed_layers,
+        facet_by=facet_by,
+        limit=limit,
+        offset=offset,
+        typo_tolerance=typo_tolerance,
+    )
 
 def get(uri_or_url: str) -> Dict[str, Any]:
     """Resolve and validate OKF v0.2 Data Product manifest and description."""
@@ -320,11 +368,24 @@ from datamesh.domain.errors import (
     InvalidContentTypeError,
     CatalogConnectionError,
 )
+from datamesh.domain.search import (
+    L3IndexingProhibitedError,
+    SearchDocument,
+    SearchHit,
+    SearchQuery,
+    SearchResult,
+)
 from datamesh.ports.storage import StoragePort
 from datamesh.ports.resolver import ResourceAdapterPort, ConfigPort
 from datamesh.ports.engine import QueryEnginePort
 from datamesh.ports.publisher import PublisherPort
+from datamesh.ports.search import SearchPort
 from datamesh.ports.harvester import AuthProviderPort, WellKnownResolverPort, CKANClientPort
+from datamesh.adapters.search import (
+    InMemSearchAdapter,
+    SQLiteFTS5SearchAdapter,
+    TypesenseSearchAdapter,
+)
 from datamesh.adapters.storage.local_storage import LocalStorageManager
 from datamesh.adapters.config.file_config import FileConfigAdapter
 from datamesh.adapters.resolvers.local_file import LocalFileAdapter
@@ -341,6 +402,7 @@ from datamesh.usecases.resolve_resource import ResolveAndCacheResourceUseCase
 from datamesh.usecases.discover_well_known import DiscoverWellKnownUseCase
 from datamesh.usecases.harvest_ckan import HarvestCKANUseCase
 from datamesh.usecases.dataset_lineage import DatasetLineageUseCase
+from datamesh.usecases.search_knowledge import SearchKnowledgeUseCase
 from datamesh.server import run_server
 from datamesh.track import (
     track_lineage,
@@ -441,9 +503,24 @@ __all__ = [
     "ConfigPort",
     "QueryEnginePort",
     "PublisherPort",
+    "SearchPort",
     "AuthProviderPort",
     "WellKnownResolverPort",
     "CKANClientPort",
+    "SearchDocument",
+    "SearchQuery",
+    "SearchHit",
+    "SearchResult",
+    "L3IndexingProhibitedError",
+    "search_knowledge",
+    "index_documents",
+    "index_bundle",
+    "get_search_adapter",
+    "set_search_adapter",
+    "InMemSearchAdapter",
+    "SQLiteFTS5SearchAdapter",
+    "TypesenseSearchAdapter",
+    "SearchKnowledgeUseCase",
     "LocalStorageManager",
     "S3StorageAdapter",
     "FileConfigAdapter",

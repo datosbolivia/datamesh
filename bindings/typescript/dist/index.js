@@ -1143,6 +1143,9 @@ function detectManifestFormat(content) {
         if (raw && typeof raw === "object" && !Array.isArray(raw)) {
             if ("stac_version" in raw)
                 return "stac";
+            if (raw["@context"] && typeof raw["@context"] === "object") {
+                return "dcat";
+            }
             if (typeof raw["@context"] === "string") {
                 return raw["@context"].includes("schema.org") ? "schema-org" : "dcat";
             }
@@ -1346,6 +1349,23 @@ function importDataPackageLike(content, sourceNS) {
         resources,
     };
 }
+const OKF_DCAT_INLINE_CONTEXT = {
+    "@version": 1.1,
+    "@vocab": "urn:okf:ns:v0.3#",
+    okf: "urn:okf:ns:v0.3#",
+    dcat: "http://www.w3.org/ns/dcat#",
+    dcterms: "http://purl.org/dc/terms/",
+    dct: "http://purl.org/dc/terms/",
+    prov: "http://www.w3.org/ns/prov#",
+    skos: "http://www.w3.org/2004/02/skos/core#",
+    odrl: "http://www.w3.org/ns/odrl/2/",
+    dpv: "https://w3id.org/dpv#",
+    dqv: "http://www.w3.org/ns/dqv#",
+    qudt: "http://qudt.org/schema/qudt/",
+    owl: "http://www.w3.org/2002/07/owl#",
+    schema: "https://schema.org/",
+    spdx: "http://spdx.org/rdf/terms#",
+};
 function importDCATJSON(content) {
     const raw = JSON.parse(content);
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
@@ -1355,11 +1375,11 @@ function importDCATJSON(content) {
         "@context", "@type", "@id", "dct:title", "dcterms:title", "title",
         "dct:description", "dcterms:description", "description", "dct:license", "dcterms:license", "license",
         "dct:issued", "dct:modified", "owl:versionInfo", "dcat:keyword", "dcat:theme",
-        "skos:exactMatch", "skos:closeMatch", "skos:broader", "dcat:conformsTo",
+        "skos:exactMatch", "skos:closeMatch", "skos:broader", "dct:conformsTo", "dcterms:conformsTo", "dcat:conformsTo",
         "prov:wasDerivedFrom", "prov:qualifiedGeneration", "prov:wasAttributedTo",
         "odrl:hasPolicy", "okf:policies", "okf:nature", "okf:status", "okf:staleAfter",
         "okf:dimensions", "okf:semanticFields", "dct:spatial", "dct:temporal",
-        "dqv:hasQualityMeasurement", "prov:wasGeneratedByActivity", "okf:signatures",
+        "dqv:hasQualityMeasurement", "prov:wasGeneratedBy", "prov:wasGeneratedByActivity", "okf:signatures",
         "dcat:distribution", "_extras", "okf:customFields",
     ]);
     const title = String(raw["dct:title"] || raw["dcterms:title"] || raw.title || raw["@id"] || "dataset");
@@ -1398,7 +1418,7 @@ function importDCATJSON(content) {
         exact_match: raw["skos:exactMatch"],
         close_match: raw["skos:closeMatch"],
         broader: raw["skos:broader"],
-        contracts: raw["dcat:conformsTo"],
+        contracts: raw["dct:conformsTo"] ?? raw["dcterms:conformsTo"] ?? raw["dcat:conformsTo"],
         sources: raw["prov:wasDerivedFrom"],
         generated: raw["prov:qualifiedGeneration"],
         verified: raw["prov:wasAttributedTo"],
@@ -1415,7 +1435,7 @@ function importDCATJSON(content) {
         lineage: {
             version: raw["owl:versionInfo"] || "1.0.0",
             updated_at: raw["dct:modified"],
-            transformations: raw["prov:wasGeneratedByActivity"],
+            transformations: raw["prov:wasGeneratedBy"] ?? raw["prov:wasGeneratedByActivity"],
         },
         _extras: Object.keys(extras).length > 0 ? extras : undefined,
         custom_fields: raw["okf:customFields"],
@@ -1596,7 +1616,7 @@ function exportDCATJSON(dp) {
     const keywords = mf.tags?.length ? mf.tags : mf.dimensions?.length ? mf.dimensions : undefined;
     const theme = mf.skos?.length ? mf.skos : mf.dimensions?.length ? mf.dimensions : undefined;
     const out = {
-        "@context": "https://www.w3.org/ns/dcat.jsonld",
+        "@context": OKF_DCAT_INLINE_CONTEXT,
         "@type": dcatType,
         "@id": mf.resource || dp.id || undefined,
         "dct:title": mf.title,
@@ -1609,7 +1629,7 @@ function exportDCATJSON(dp) {
         "skos:exactMatch": mf.exact_match,
         "skos:closeMatch": mf.close_match,
         "skos:broader": mf.broader,
-        "dcat:conformsTo": mf.contracts,
+        "dct:conformsTo": mf.contracts,
         "prov:wasDerivedFrom": mf.sources,
         "prov:qualifiedGeneration": mf.generated,
         "prov:wasAttributedTo": mf.verified,
@@ -1623,7 +1643,7 @@ function exportDCATJSON(dp) {
         "dct:spatial": mf.spatial,
         "dct:temporal": mf.temporal,
         "dqv:hasQualityMeasurement": mf.quality,
-        "prov:wasGeneratedByActivity": mf.lineage?.transformations,
+        "prov:wasGeneratedBy": mf.lineage?.transformations,
         "okf:signatures": mf.signatures,
         "okf:customFields": mf.custom_fields,
     };
@@ -3727,3 +3747,4 @@ export class DataMeshMcpClient {
 }
 export const datameshMcp = new DataMeshMcpClient();
 export * from "./lineage.js";
+export * from "./search.js";

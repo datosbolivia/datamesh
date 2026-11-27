@@ -325,6 +325,7 @@ class DuckDBQueryEngine(QueryEnginePort):
         from datamesh.adapters.engine.sql_utils import read_expression
         from datamesh.domain.sql_ast import validate_sql_ast
 
+        profile: Dict[str, Any] = {}
         if policy and str(policy).lower() != "allow_all":
             profile = self._compute_effective_profile(policy, identity)
             if not profile.get("allowed", True):
@@ -342,7 +343,32 @@ class DuckDBQueryEngine(QueryEnginePort):
                 if not re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", clean_alias):
                     raise ValueError(f"Unsafe table alias {clean_alias!r}")
                 expr = read_expression(str(source_path))
-                conn.execute(f'CREATE OR REPLACE TABLE "{clean_alias}" AS SELECT * FROM {expr}')
+                select_clause = "SELECT *"
+                row_filters = profile.get("row_filters") or []
+                if profile:
+                    try:
+                        actual_cols = conn.sql(f"SELECT * FROM {expr} LIMIT 0").columns
+                        cols_lower_map = {c.lower(): c for c in actual_cols}
+                        hidden_cols = [cols_lower_map[c.lower()] for c in (profile.get("hidden_columns") or []) if c.lower() in cols_lower_map]
+                        hashed_cols = [
+                            cols_lower_map[c.lower()]
+                            for c in (profile.get("hashed_columns") or [])
+                            if c.lower() in cols_lower_map and cols_lower_map[c.lower()] not in hidden_cols
+                        ]
+                        parts = ["SELECT *"]
+                        if hidden_cols:
+                            cols_joined = ", ".join(f'"{c}"' for c in hidden_cols)
+                            parts.append(f"EXCLUDE ({cols_joined})")
+                        if hashed_cols:
+                            replace_clauses = [f'sha256(CAST("{c}" AS VARCHAR)) AS "{c}"' for c in hashed_cols]
+                            parts.append(f"REPLACE ({', '.join(replace_clauses)})")
+                        select_clause = " ".join(parts)
+                    except Exception:
+                        pass
+                mat_sql = f'CREATE OR REPLACE TABLE "{clean_alias}" AS {select_clause} FROM {expr}'
+                if row_filters:
+                    mat_sql += f" WHERE {' AND '.join(row_filters)}"
+                conn.execute(mat_sql)
             conn.execute("SET enable_external_access = false;")
             conn.execute("SET lock_configuration = true;")
 

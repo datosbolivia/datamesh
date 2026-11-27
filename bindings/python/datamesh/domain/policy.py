@@ -672,12 +672,17 @@ def evaluate_query_with_profile(profile: Dict[str, Any], sql_query: str) -> Dict
         has_star = bool(_SELECT_STAR_RE.search(sanitized))
         has_agg = bool(_AGGREGATE_FUNC_RE.search(sanitized))
         has_group = bool(_GROUP_BY_RE.search(sanitized))
+        has_from = bool(re.search(r"\bFROM\b", sanitized, re.IGNORECASE))
         has_forbidden = bool(
             window_re.search(sanitized) or leak_agg_re.search(sanitized) or subq_cte_re.search(sanitized)
         )
         has_raw_proj_without_group = False
         if not has_group and not has_star and not has_forbidden:
-            span_m = re.search(r"\bSELECT\s+(?:DISTINCT\s+)?(.*?)\bFROM\b", sanitized, re.IGNORECASE | re.DOTALL)
+            span_m = (
+                re.search(r"\bSELECT\s+(?:DISTINCT\s+)?(.*?)\bFROM\b", sanitized, re.IGNORECASE | re.DOTALL)
+                if has_from
+                else re.search(r"\bSELECT\s+(?:DISTINCT\s+)?(.*)$", sanitized, re.IGNORECASE | re.DOTALL)
+            )
             if span_m:
                 expr_str = span_m.group(1)
                 parts: List[str] = []
@@ -698,7 +703,8 @@ def evaluate_query_with_profile(profile: Dict[str, Any], sql_query: str) -> Dict
                     if proj and not _AGGREGATE_FUNC_RE.search(proj) and not num_lit_re.match(proj):
                         has_raw_proj_without_group = True
                         break
-        if has_star or has_forbidden or has_raw_proj_without_group or (not has_agg and not has_group):
+        is_constant_scalar_ping = (not has_from) and (not has_star) and (not has_forbidden) and (not has_raw_proj_without_group)
+        if has_star or has_forbidden or has_raw_proj_without_group or (not has_agg and not has_group and not is_constant_scalar_ping):
             return {
                 "allowed": False,
                 "policy": "zero_microdata",
@@ -713,7 +719,9 @@ def evaluate_query_with_profile(profile: Dict[str, Any], sql_query: str) -> Dict
             }
 
     min_k = int(profile.get("min_group_size") or 0)
-    if min_k > 1 and _GROUP_BY_RE.search(sanitized):
+    has_where = bool(re.search(r"\bWHERE\b", sanitized, re.IGNORECASE))
+    has_from_clause = bool(re.search(r"\bFROM\b", sanitized, re.IGNORECASE))
+    if min_k > 1 and (_GROUP_BY_RE.search(sanitized) or (has_from_clause and has_where)):
         having_match = _HAVING_RE.search(sanitized)
         if not having_match:
             return {

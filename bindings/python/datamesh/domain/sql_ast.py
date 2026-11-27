@@ -116,6 +116,8 @@ def _expr_contains_disallowed_leaf(expr: Any, group_cols: Set[str]) -> Optional[
 def _is_count_expr(node: Any) -> bool:
     if not isinstance(node, dict):
         return False
+    if node.get("filter") is not None:
+        return False
     fn = str(node.get("function_name") or "").lower()
     return node.get("type") == "FUNCTION" and fn in ("count_star", "count")
 
@@ -137,26 +139,34 @@ def _extract_const_int(node: Any) -> Optional[int]:
 def _having_enforces_min_group_size(having: Any, min_group_size: int) -> bool:
     if not isinstance(having, dict):
         return False
-    for node in _walk_nodes(having):
-        cmp_type = str(node.get("type") or "")
-        left = node.get("left")
-        right = node.get("right")
-        if cmp_type == "COMPARE_GREATERTHANOREQUALTO" and _is_count_expr(left):
-            val = _extract_const_int(right)
-            if val is not None and val >= min_group_size:
-                return True
-        if cmp_type == "COMPARE_GREATERTHAN" and _is_count_expr(left):
-            val = _extract_const_int(right)
-            if val is not None and val + 1 >= min_group_size:
-                return True
-        if cmp_type == "COMPARE_LESSTHANOREQUALTO" and _is_count_expr(right):
-            val = _extract_const_int(left)
-            if val is not None and val >= min_group_size:
-                return True
-        if cmp_type == "COMPARE_LESSTHAN" and _is_count_expr(right):
-            val = _extract_const_int(left)
-            if val is not None and val + 1 >= min_group_size:
-                return True
+    cmp_type = str(having.get("type") or "")
+    if cmp_type == "CONJUNCTION_AND":
+        return any(
+            _having_enforces_min_group_size(ch, min_group_size)
+            for ch in (having.get("children") or [])
+        )
+    if cmp_type == "CONJUNCTION_OR":
+        children = having.get("children") or []
+        return bool(children) and all(
+            _having_enforces_min_group_size(ch, min_group_size)
+            for ch in children
+        )
+    left = having.get("left")
+    right = having.get("right")
+    if cmp_type == "COMPARE_GREATERTHANOREQUALTO" and _is_count_expr(left):
+        val = _extract_const_int(right)
+        return val is not None and val >= min_group_size
+    if cmp_type == "COMPARE_GREATERTHAN" and _is_count_expr(left):
+        val = _extract_const_int(right)
+        return val is not None and val + 1 >= min_group_size
+    if cmp_type == "COMPARE_LESSTHANOREQUALTO" and _is_count_expr(right):
+        val = _extract_const_int(left)
+        return val is not None and val >= min_group_size
+    if cmp_type == "COMPARE_LESSTHAN" and _is_count_expr(right):
+        val = _extract_const_int(left)
+        return val is not None and val + 1 >= min_group_size
+    if isinstance(having.get("child"), dict):
+        return _having_enforces_min_group_size(having["child"], min_group_size)
     return False
 
 
@@ -245,12 +255,37 @@ def validate_sql_ast(
 
         if ntype == "SELECT_NODE" and aggregate_only:
             group_cols = _extract_group_column_names(node)
-            for sel_expr in node.get("select_list") or []:
+            select_list = node.get("select_list") or []
+            for sel_expr in select_list:
                 err = _expr_contains_disallowed_leaf(sel_expr, group_cols)
                 if err:
                     raise PolicyViolationError(err)
+                if min_group_size > 0:
+                    for sub in _walk_nodes(sel_expr):
+                        if sub.get("filter") is not None:
+                            raise PolicyViolationError(
+                                f"Aggregate FILTER (WHERE ...) clauses are prohibited under zero_microdata (min_group_size={min_group_size})"
+                            )
+            from_table = node.get("from_table") or {}
+            has_from_table = str(from_table.get("type") or "").upper() not in ("", "EMPTY")
             if group_cols and min_group_size > 0:
                 if not _having_enforces_min_group_size(node.get("having"), min_group_size):
                     raise PolicyViolationError(
                         f"GROUP BY queries under zero_microdata require HAVING COUNT(*) >= {min_group_size}"
                     )
+            elif not group_cols and has_from_table:
+                has_agg_expr = any(
+                    (sub.get("class") == "FUNCTION" or sub.get("type") == "FUNCTION")
+                    and str(sub.get("function_name") or "").lower() in _AGGREGATE_FUNCTIONS
+                    for sel_expr in select_list
+                    for sub in _walk_nodes(sel_expr)
+                )
+                if not has_agg_expr:
+                    raise PolicyViolationError(
+                        "Non-aggregated queries against tables are prohibited under aggregate_only / zero_microdata policy"
+                    )
+                if min_group_size > 0 and node.get("where_clause") is not None:
+                    if not _having_enforces_min_group_size(node.get("having"), min_group_size):
+                        raise PolicyViolationError(
+                            f"Ungrouped queries with WHERE predicates under zero_microdata require HAVING COUNT(*) >= {min_group_size}"
+                        )

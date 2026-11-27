@@ -183,6 +183,33 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
         self._gov_store()
         return getattr(self.server, "_okf_mcp_sessions", {"default"})
 
+    def _oversight_pub_bytes(self) -> Optional[bytes]:
+        import base64 as _b64
+
+        raw = getattr(self.server, "_okf_oversight_pub", None)
+        if raw is None:
+            raw = (
+                os.environ.get("OKF_AUDIT_ESCROW_PUBKEY")
+                or os.environ.get("OKF_OVERSIGHT_PUBKEY")
+                or ""
+            ).strip()
+        if not raw:
+            return None
+        if isinstance(raw, (bytes, bytearray)):
+            pub = bytes(raw)
+        elif isinstance(raw, str):
+            text = raw.strip()
+            try:
+                pub = bytes.fromhex(text)
+            except ValueError:
+                padded = text + "=" * ((4 - len(text) % 4) % 4)
+                pub = _b64.urlsafe_b64decode(padded)
+        else:
+            raise ValueError("Invalid oversight X25519 public key type")
+        if len(pub) != 32:
+            raise ValueError("Oversight X25519 public key must be 32 bytes")
+        return pub
+
     def _effective_htu(self, path_only: str) -> str:
         proto = self.headers.get("X-Forwarded-Proto") or "http"
         host = self.headers.get("Host") or f"{self.server.server_address[0]}:{self.server.server_address[1]}"
@@ -763,15 +790,80 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
                     active_grant = grant
 
                 req_policy = req_json.get("policy")
-                if req_policy is not None:
-                    profile = compute_effective_policy(req_policy, {"role": "public", "trust_tier": "unverified"})
+                if isinstance(req_policy, str) and not req_policy.strip():
+                    req_policy = None
+                is_governed = (access_layer in (LAYER_L2, LAYER_L3)) or (req_policy is not None)
+                effective_policy = req_policy
+                if access_layer in (LAYER_L2, LAYER_L3):
+                    if effective_policy is None or (isinstance(effective_policy, str) and effective_policy.strip().lower() == "allow_all"):
+                        effective_policy = "zero_microdata"
+
+                caller_identity = {"role": "public", "trust_tier": "unverified"}
+                if effective_policy is not None:
+                    profile = compute_effective_policy(effective_policy, caller_identity)
                     from datamesh.domain.sql_ast import validate_sql_ast
                     validate_sql_ast(sql_query, profile)
                     decision = evaluate_query_with_profile(profile, sql_query)
                     if not decision.get("allowed", False):
                         raise PolicyViolationError(decision.get("reason") or "Query rejected by policy.")
 
-                res = dm.sql(sql_query)
+                if is_governed:
+                    import re as _re
+                    from datamesh.adapters.engine.duckdb_engine import slugify
+                    engine = dm._runtime.duckdb_engine
+                    raw_mapping = req_json.get("table_mapping")
+                    sandbox_mapping: Dict[str, str] = {}
+                    exec_sql = sql_query
+                    if isinstance(raw_mapping, dict) and raw_mapping:
+                        import tempfile as _tf
+                        from datamesh.constants import get_cache_dir, get_workspace_search_dirs
+                        allowed_roots = [
+                            os.path.realpath(str(get_cache_dir())),
+                            os.path.realpath(_tf.gettempdir()),
+                            *(os.path.realpath(str(d)) for d in get_workspace_search_dirs()),
+                        ]
+                        registered_paths = {os.path.realpath(v) for v in engine._registered_views.values() if isinstance(v, str)}
+                        for idx, (alias, path_val) in enumerate(raw_mapping.items()):
+                            if not isinstance(alias, str) or not isinstance(path_val, str):
+                                continue
+                            real_p = os.path.realpath(path_val)
+                            if real_p not in registered_paths and not any(
+                                real_p == r or real_p.startswith(r + os.sep) for r in allowed_roots
+                            ):
+                                raise PolicyViolationError(
+                                    f"table_mapping path for '{alias}' is outside permitted cache/workspace roots"
+                                )
+                            clean_alias = alias if _re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", alias) else (slugify(alias) or f"tbl_{idx}")
+                            if clean_alias != alias:
+                                exec_sql = exec_sql.replace(f"'{alias}'", f'"{clean_alias}"').replace(f'"{alias}"', f'"{clean_alias}"')
+                            sandbox_mapping[clean_alias] = real_p
+                    else:
+                        for idx, table_ref in enumerate(engine._extract_table_references(sql_query)):
+                            phys = engine._registered_views.get(table_ref)
+                            if not phys and engine.resolver_usecase:
+                                resolved = engine.resolver_usecase.resolve(table_ref)
+                                if resolved:
+                                    phys = str(resolved.local_path)
+                            if not phys and engine.catalog_resolver:
+                                phys = engine.catalog_resolver(table_ref)
+                            if not phys:
+                                phys = engine._resolve_table_locally(table_ref)
+                            if not phys:
+                                raise RuntimeError(
+                                    f"DuckDB SQL execution error: Could not resolve table reference '{table_ref}'."
+                                )
+                            clean_alias = table_ref if _re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", table_ref) else (slugify(table_ref) or f"tbl_{idx}")
+                            if clean_alias != table_ref:
+                                exec_sql = exec_sql.replace(f"'{table_ref}'", f'"{clean_alias}"').replace(f'"{table_ref}"', f'"{clean_alias}"')
+                            sandbox_mapping[clean_alias] = phys
+                    res = engine.execute_sql_sandboxed(
+                        exec_sql,
+                        table_mapping=sandbox_mapping,
+                        policy=effective_policy,
+                        identity=caller_identity,
+                    )
+                else:
+                    res = dm.sql(sql_query)
                 resp_bytes = json.dumps(res, default=str).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -781,7 +873,21 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
                 if access_layer == LAYER_L3:
                     self.send_header("X-OKF-LLM-Context", "local-only")
                 if active_grant is not None:
+                    from datamesh.domain.layers import seal_audit_escrow
                     actor_pseudo = compute_actor_pseudonym(store.get_or_create_epoch_key(), active_grant.get("subject_id") or "")
+                    oversight_pub = self._oversight_pub_bytes()
+                    escrow_env = None
+                    if oversight_pub is not None:
+                        evidence = json.dumps(
+                            {
+                                "subject_id": str(active_grant.get("subject_id") or ""),
+                                "grant_id": str(active_grant.get("grant_id") or ""),
+                                "dpv_purpose": str(active_grant.get("dpv_purpose") or ""),
+                                "loa": str(active_grant.get("loa") or ""),
+                            },
+                            separators=(",", ":"),
+                        ).encode("utf-8")
+                        escrow_env = seal_audit_escrow(evidence, oversight_pub)
                     signed = store.append_receipt_and_escrow(
                         sign_okf_receipt,
                         {
@@ -791,6 +897,7 @@ class DataMeshServerHandler(BaseHTTPRequestHandler):
                             "response_digest": compute_rfc9530_content_digest(resp_bytes),
                         },
                         actor_pseudo,
+                        escrow_env=escrow_env,
                     )
                     rcpt_raw = json.dumps(signed).encode("utf-8")
                     rcpt_b64 = _b64.urlsafe_b64encode(rcpt_raw).decode("ascii").rstrip("=")

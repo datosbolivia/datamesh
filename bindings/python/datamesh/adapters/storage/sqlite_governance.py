@@ -29,6 +29,7 @@ class SQLiteGovernanceStore:
 
     def _init_schema(self) -> None:
         with self._lock:
+            self._conn.execute("PRAGMA foreign_keys = ON;")
             if self._db_path != ":memory:":
                 try:
                     self._conn.execute("PRAGMA journal_mode=WAL;")
@@ -81,7 +82,7 @@ class SQLiteGovernanceStore:
                 );
                 CREATE TABLE IF NOT EXISTS audit_escrow (
                     escrow_id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    receipt_id TEXT NOT NULL,
+                    receipt_id TEXT NOT NULL REFERENCES audit_events(receipt_id) ON DELETE CASCADE,
                     alg TEXT NOT NULL,
                     epk TEXT NOT NULL,
                     nonce TEXT NOT NULL,

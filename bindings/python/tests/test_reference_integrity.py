@@ -130,3 +130,15 @@ def test_reference_cli_subcommands_are_available() -> None:
     assert result.returncode in (0, 1, 2), f"datamesh.cli crashed: {usage}"
     missing = [cmd for cmd in DOCUMENTED_CLI_COMMANDS if cmd not in usage]
     assert missing == []
+
+
+def test_casos_de_uso_has_unique_sequential_ids() -> None:
+    import re
+
+    repo_root = pathlib.Path(__file__).resolve().parents[3]
+    cu_path = repo_root / "docs" / "reference" / "CASOS_DE_USO.md"
+    assert cu_path.exists(), f"Missing {cu_path}"
+    text = cu_path.read_text(encoding="utf-8")
+    ids = [int(m.group(1)) for m in re.finditer(r"^##\s+CU-(\d+):", text, re.MULTILINE)]
+    assert len(ids) == 38, f"Expected 38 CU headings, found {len(ids)}: {ids}"
+    assert ids == list(range(1, 39)), f"CU headings must be unique and sequential 1..38, got {ids}"

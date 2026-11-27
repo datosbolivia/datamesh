@@ -410,7 +410,7 @@ El motor debe encontrar metadatos *tal y como están publicados* (sin depender d
 - **Vía as-is:** si no hay well-known, `AsIsIngestUseCase` recorre la cadena de sondeo (ADR 0013): `llms.txt`/`llms-full.txt`, `datapackage.json`/`.yaml`/`.yml` (parsers registrados en `UnifiedMetadataReaderPort`), `index.md` OKF y, en fallback, `package_show`/`status_show` de CKAN via capa anticorrupción (`HarvestCKANUseCase`).
 - **Elevación a ODKF v0.3:** cada manifiesto intermedio (Capa 2 Información) se normaliza a `DataProduct` canónico (Capa 3 Conocimiento) preservando claves personalizadas inline y atributos no mapeados en `_extras.<namespace>`.
 - **Exportación y Traducción Biyectiva (`W3C + _extras`):** `open-knowledge-format/src/domain/knowledge_export.go` convierte `DataProduct` simétricamente entre `okf`, `dcat` (W3C DCAT v3 JSON-LD), `ckan`, `datapackage` (Frictionless v1/v2), `stac` y `schema-org`, expuesta mediante `DataMeshTranslateManifest` (C-ABI), `datamesh.translate` (Python), `translateManifest` / `translateManifestSync` (TypeScript) y `dm_translate` (R), además del puente CLI `--via` JSON-LD `stdin`/`stdout`.
-- **Puerto:** `TranslationServicePort` / `FormatTranslatorPort`; casos de uso de referencia: **CU-20** y **CU-35** en `docs/reference/CASOS_DE_USO.md`.
+- **Puerto:** `TranslationServicePort` / `FormatTranslatorPort`; casos de uso de referencia: **CU-21** y **CU-36** (antes CU-20 y CU-35) en `docs/reference/CASOS_DE_USO.md`.
 
 ## 13. Perímetro de Seguridad (ADR 0016, ADR 0033)
 

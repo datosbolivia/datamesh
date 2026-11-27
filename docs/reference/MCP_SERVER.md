@@ -1,8 +1,8 @@
 # Especificación del Servidor Model Context Protocol (MCP) para Agentes de IA
 
-El módulo [`datamesh.mcp_server`](../../bindings/python/datamesh/mcp_server.py) (vía `datamesh mcp-serve` / `datamesh serve`) y la pasarela HTTP/MCP de Go Core (`okf serve`) implementan la especificación **Model Context Protocol (MCP) versión 2024-11-05** mediante transporte JSON-RPC 2.0 sobre `stdio` y HTTP `/mcp`.
+El módulo [`datamesh.mcp_server`](../../bindings/python/datamesh/mcp_server.py) (vía `datamesh mcp-serve` / `datamesh serve` en `ThreadingHTTPServer`) y la pasarela HTTP/MCP de Go Core (`okf serve`) implementan **Model Context Protocol (MCP) `2025-03-26`** mediante transporte `stdio` y **Streamable HTTP `/mcp`** (`Mcp-Session-Id`, `GET /mcp` SSE, `DELETE /mcp` `204`, validación de `Origin`, `ping -> {}`).
 
-Permite que cualquier agente o asistente de IA descubra, inspeccione, traduzca, consulte y ejecute contratos gobernados sobre productos de datos **OKF / ODKF v0.3** sin alucinaciones y bajo políticas **W3C ODRL 2.2 / DPV**.
+Permite que cualquier agente o asistente de IA descubra, inspeccione, traduzca, consulte y ejecute contratos gobernados sobre productos de datos **OKF / ODKF v0.4 (`v0.4.1`)** sin alucinaciones y bajo políticas **W3C ODRL 2.2 / DPV** y aislamiento de contexto **RFC-0002** (`okf.context_isolation` en `L3`, `_meta.okf_conformant_request` / `_meta.okf_policy_challenge` / `_meta.okf_receipt`).
 
 ---
 
@@ -79,10 +79,10 @@ Adicionalmente, las herramientas respetan **enfoque fail-closed** ante violacion
 
 ## 5. Ejemplos de Interacción JSON-RPC 2.0
 
-### 5.1 Inicialización:
+### 5.1 Inicialización (`2025-03-26`):
 ```json
---> {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
-<-- {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2024-11-05", "serverInfo": {"name": "datamesh-mcp-server", "version": "0.3.0"}, "capabilities": {"tools": {}}}}
+--> {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {"experimental": {"okf": {"context_isolation": true}}}}}
+<-- {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-03-26", "serverInfo": {"name": "okf-sovereign-server", "version": "0.4.1"}, "capabilities": {"tools": {}, "experimental": {"okf": {"context_isolation": true}}}}}
 ```
 
 ### 5.2 Invocación de Traducción Biyectiva (`okf_translate_manifest`):

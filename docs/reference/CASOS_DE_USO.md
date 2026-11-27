@@ -55,7 +55,7 @@
   5. Registra vistas virtuales con alias canónicos y slugificados (`slugify`).
   6. Ejecuta la consulta SQL, normaliza tipos complejos (`Decimal`, fechas, UUIDs) a primitivas serializables en JSON, y retorna columnas, filas y conteo.
 7. Si una tabla no existe o es inalcanzable, genera un error descriptivo y explícito sin fallar con errores crípticos de DuckDB.
-   8. **Auto-recuperación de caché corrupta:** si el registro de la vista falla para un archivo local bajo `~/datamesh/cache/`, desaloja esa entrada (`evict`/`evict_by_path`) y re-resuelve la referencia una sola vez desde la fuente, evitando que una descarga corrupta se sirva indefinidamente (ver CU-07 Storage).
+   8. **Auto-recuperación de caché corrupta:** si el registro de la vista falla para un archivo local bajo `~/datamesh/cache/`, desaloja esa entrada (`evict`/`evict_by_path`) y re-resuelve la referencia una sola vez desde la fuente, evitando que una descarga corrupta se sirva indefinidamente (ver CU-08 Storage).
    9. En entornos sin DuckDB (CLI/MCP de Go Core), el motor fallback puro Go sólo ejecuta el subconjunto `SELECT <cols|*> FROM <tabla> [WHERE col = valor [AND ...]] [LIMIT n]` sobre una única tabla local y **rechaza explícitamente** el resto de construcciones (agregaciones, `JOIN`, `GROUP BY`, `ORDER BY`, subconsultas) remitiendo a DuckDB. Ver **ADR 0019**.
 
 ## CU-07: Fachada Unificada en Bindings (`UnifiedClientFacade`)
@@ -73,7 +73,7 @@
   1. Elimina duplicidad entre bindings y el núcleo Go asegurando paridad estricta de nombres, contratos y firmas.
   2. Expone las herramientas equivalentes en los servidores MCP tanto en Go (`open-knowledge-format/src/adapters/inbound/httpserver/server.go`) como en Python (`datamesh/server.py` y `datamesh/mcp_server.py`), incluyendo `okf_translate_manifest` y `okf_execute_contract`.
 
-## CU-07: Gestión de Almacenamiento Temporal y Caché (`ManageStorageUseCase`)
+## CU-08: Gestión de Almacenamiento Temporal y Caché (`ManageStorageUseCase`) *(antes CU-07 Storage)*
 - **Actor:** Motor analítico DuckDB, script de mantenimiento, o usuario final vía SDK (`datamesh.storage`).
 - **Entrada:** Llave o URI de recurso, stream o bytes de datos, extensión de formato opcional, TTL o expiración.
 - **Comportamiento:**
@@ -83,7 +83,7 @@
 4. Mantiene el índice `metadata.json` con tamaño, checksum SHA-256, timestamps UTC, ETag y servicio origen.
    5. Permite desalojo selectivo (`evict`), desalojo por ruta de archivo local (`evict_by_path`, usado para purgar copias corruptas) o purga total/por antigüedad (`clear`).
 
-## CU-08: Descarga y Resolución Adaptativa Multiproveedor (`ResolveAndCacheResourceUseCase`)
+## CU-09: Descarga y Resolución Adaptativa Multiproveedor (`ResolveAndCacheResourceUseCase`)
 - **Actor:** Adaptador `DuckDBQueryEngine` o consumidor del SDK.
 - **Entrada:** URI del recurso, URL remota o referencia de tríada `[catalog:]dataset:resource`.
 - **Comportamiento:**
@@ -97,7 +97,7 @@
   4. Almacena el recurso en `~/datamesh/cache/` con su formato inferido.
   5. Retorna el objeto `ResolvedResource` con la ruta física local para su escaneo directo por DuckDB.
 
-## CU-09: Selección y Ejecución Polimórfica de Motor de Consultas (`ExecuteQueryEngineUseCase`)
+## CU-10: Selección y Ejecución Polimórfica de Motor de Consultas (`ExecuteQueryEngineUseCase`)
 - **Actor:** Usuario final vía SDK (`datamesh.sql(..., engine=...)`), CLI (`datamesh sql --engine ...`), o Agente IA.
 - **Entrada:** Sentencia SQL estándar, mapeo opcional de tablas y nombre del motor objetivo (`duckdb`, `inmem`, `go`).
 - **Comportamiento:**
@@ -107,7 +107,7 @@
   4. Si se selecciona `go`: delega la ejecución al núcleo canónico de Go (`core-go/`) mediante la interfaz C-ABI (`DataMeshExecuteSQL`).
   5. Retorna el resultado uniforme estructurado con `columns`, `rows` y `row_count`.
 
-## CU-10: Lectura y Resolución Unificada de Manifiestos Heterogéneos (`UnifiedManifestReaderUseCase`)
+## CU-11: Lectura y Resolución Unificada de Manifiestos Heterogéneos (`UnifiedManifestReaderUseCase`)
 - **Actor:** Núcleo canónico Go (`core-go/`), resolvedores de nodo/catálogo, bindings C-ABI y WebAssembly.
 - **Entrada:** Ruta o URI a nodo o catálogo (`node_path`, `index.md`, `llms.txt`, `datapackage.{json,yaml,yml}`).
 - **Comportamiento:**
@@ -121,7 +121,7 @@
   4. Resuelve nombres y recursos con `FindResource(nameOrSlug)` soportando nombres exactos, case-insensitive y slugificados (`slugify`).
   5. Facilita la resolución canónica de tríadas `[catalogo:dataset:resource]` en C-ABI y WASM con rutas normalizadas a recursos físicos.
 
-## CU-11: Publicación Estandarizada Multi-Plataforma (`PublishDatasetUseCase`)
+## CU-12: Publicación Estandarizada Multi-Plataforma (`PublishDatasetUseCase`)
 - **Actor:** Publicador de datos, analista, CLI (`datamesh publish`), o script ETL Python (`dm.publish()`).
 - **Entrada:** `dataset_path` (directorio de bundle o archivo `datapackage.yaml`), lista de destinos `targets` (`local`, `portal`, `kaggle`), opciones adicionales (`destination`, `portal_dir`, `owner`).
 - **Comportamiento:**
@@ -132,7 +132,7 @@
      - `KagglePublisherAdapter`: Genera `dataset-metadata.json` con enriquecimiento de cobertura espacio-temporal y opcionalmente publica mediante Kaggle API.
   3. Retorna un informe estructurado con el estado de cada plataforma (`PublicationTargetResult`).
 
-## CU-12: Mapeo y Normalización Semántica de Categorías (`SemanticAlignmentUseCase`)
+## CU-13: Mapeo y Normalización Semántica de Categorías (`SemanticAlignmentUseCase`)
 - **Actor:** Analista de datos, motor de consultas DuckDB, Agente IA o CLI (`datamesh align`).
 - **Entrada:** `datapackage_or_schema` con definiciones de columnas que enlazan a conceptos (`concept`) o diccionarios valor-concepto (`value_mapping`).
 - **Comportamiento:**
@@ -140,7 +140,7 @@
   2. Genera expresiones SQL estándar (`CASE WHEN raw = 'val' THEN 'concept:...' ELSE raw END`).
   3. Permite que DuckDB ejecute joins y agregaciones sobre columnas heterogéneas (ej. `"LP"`, `"02"`, `"La Paz"`) unificándolas bajo el mismo concepto canónico sin alterar los archivos de microdatos crudos.
 
-## CU-13: Ingesta y Reconstrucción de Catálogos CKAN a OKF v0.3 (`HarvestCKANUseCase`)
+## CU-14: Ingesta y Reconstrucción de Catálogos CKAN a OKF v0.3 (`HarvestCKANUseCase`)
 - **Actor:** Administrador de catálogo, script de recolección (harvester), Agente IA o CLI (`datamesh harvest-ckan`, `dm.harvest_ckan()`).
 - **Entrada:** `ckan_url` (URL del portal CKAN o endpoint de la Action API v3), `query`, `limit`, `offset`, credenciales de autenticación (`token`, `client_id`, `client_secret`), y directorio de salida opcional (`output_dir`).
 - **Comportamiento:**
@@ -154,7 +154,7 @@
   4. Genera el documento de conocimiento `index.md` con frontmatter estructurado OKF v0.3 y diccionario de recursos.
   5. Escribe los bundles en el directorio local de destino si fue especificado y retorna el resumen de ejecución `CKANHarvestResult`.
 
-## CU-14: Descubrimiento Federado mediante Well-Known y Autenticación Unificada (`DiscoverWellKnownUseCase`)
+## CU-15: Descubrimiento Federado mediante Well-Known y Autenticación Unificada (`DiscoverWellKnownUseCase`)
 - **Actor:** Cliente DataMesh, Agente IA o CLI (`datamesh discover`, `dm.discover_endpoint()`).
 - **Entrada:** `target_url` (URL de un portal o dominio soberano, ej. `https://datos.gob.bo`).
 - **Comportamiento:**
@@ -163,7 +163,7 @@
   3. Si no existe well-known publicado, ejecuta un sondeo heurístico activo contra el endpoint de estado de CKAN (`/api/3/action/status_show`) y `/llms.txt`, deduciendo automáticamente las capacidades del portal.
   4. Inicializa transparentemente el proveedor de autenticación adecuado (`KeycloakAuthAdapter` para client credentials con token cache, `APIKeyAuthAdapter` para tokens de encabezado, o `NoAuthAdapter` para acceso público).
 
-## CU-15: Extracción y Consulta de Recursos Tabulares en Contenedores ZIP (`ExtractAndQueryZipResourceUseCase`)
+## CU-16: Extracción y Consulta de Recursos Tabulares en Contenedores ZIP (`ExtractAndQueryZipResourceUseCase`)
 - **Actor:** Servidor Sovereign (`datamesh serve`), Agente MCP (herramientas `read_resource`, `datamesh_sql_query`), o motor DuckDB (`dm.sql`).
 - **Entrada:** `zip_path` o URI canónica apuntando a un archivo `.zip` o a un recurso anidado dentro de un contenedor zip declarado en `datapackage.yaml` (`mediatype: zip`).
 - **Comportamiento:**
@@ -174,7 +174,7 @@
   5. Proporciona la ruta o patrón glob extraído a DuckDB (`read_csv_auto` o `read_parquet`), permitiendo consultas analíticas de alto rendimiento sin errores de detección de dialecto de CSV sobre bytes binarios de compresión.
   6. En el SDK de TypeScript (`@datosbolivia/datamesh-client`) y el portal web (`catalogo-datamesh`), la función unificada `normalizeManifestResources` desempaqueta automáticamente los recursos anidados bajo objetos contenedor (`mediatype: zip`, `resources: [...]`), asignando nombres canónicos, esquemas de campos detallados, formatos y metadatos de contenedor (`container_path`, `container_mediatype`). Esto expone tablas internas de primer nivel en el explorador interactivo y breadcrumbs del catálogo sin valores `undefined`.
 
-## CU-16: Creación e Inferencia de Manifiestos DataPackage (`CreateDataPackageUseCase`)
+## CU-17: Creación e Inferencia de Manifiestos DataPackage (`CreateDataPackageUseCase`)
 - **Actor:** Desarrollador, creador de catálogos soberanos, Agente IA o CLI (`datamesh package-create`, `dm.create_datapackage()`).
 - **Entrada:** `name`, `title`, `description`, lista de archivos `files` (CSV, TSV, Parquet, ZIP) o recursos explícitos `resources`, y ruta de destino opcional `output_file`.
 - **Comportamiento:**
@@ -182,7 +182,7 @@
   2. Para archivos `.zip`, examina la estructura interna de archivos y miembros tabulares, construyendo la descripción del contenedor (`mediatype: zip`, `resources: [...]`).
   3. Estructura el manifiesto conforme a OKF / ODKF v0.3 y lo serializa como YAML legible (`datapackage.yaml`).
 
-## CU-17: Vinculación Ontológica de Columnas y Explicación de Categorías (`LinkKnowledgeConceptsUseCase`)
+## CU-18: Vinculación Ontológica de Columnas y Explicación de Categorías (`LinkKnowledgeConceptsUseCase`)
 - **Actor:** Curador de datos, Agente IA o CLI (`datamesh package-link`, `datamesh package-explain`, `dm.link_concept()`, `dm.explain_categories()`).
 - **Entrada:** `datapackage_path_or_dict`, nombre del recurso, nombre de la columna, identificador de concepto (`concept_id`, con `concept_ref` aceptado como alias legado) y `rdf_type`, mapeo de categorías (`value_mappings`), o directorio de conceptos de salida.
 - **Comportamiento:**
@@ -190,7 +190,7 @@
   2. Registra etiquetas descriptivas y conceptos asociados por cada valor categórico (`value_labels`, `value_mapping`).
   3. Genera automáticamente artefactos de conocimiento OKF v0.3 (`concepts/<variable>.md`) con frontmatter SKOS (`prefLabel`, `altLabel`, `exactMatch`, `broader`) y tabla de explicaciones de categorías para enriquecer el catálogo y la comprensión de LLMs y agentes.
 
-## CU-18: Rastreo y Grafo de Proveniencia de Datos (`DatasetLineageUseCase`)
+## CU-19: Rastreo y Grafo de Proveniencia de Datos (`DatasetLineageUseCase`)
 - **Actor:** Analista de datos, auditor de calidad, Agente IA o CLI (`datamesh lineage`, `dm.lineage()`, `dm.get_lineage()`).
 - **Entrada:** `target` opcional (identificador de dataset, archivo de manifiesto o tríada canónica), directorio de búsqueda `search_dirs`, y URL de catálogo federado opcional.
 - **Comportamiento:**
@@ -200,7 +200,7 @@
   4. Extrae las transformaciones intermedias (herramientas ETL, scripts, consultas SQL) con sus hashes criptográficos de integridad SHA-256 (conforme a OKF PE3 y PE5).
   5. Renderiza la topología del grafo en diagramas de flujo Mermaid (`flowchart LR`), diagramas jerárquicos de terminal ASCII o diccionarios JSON estructurados.
 
-## CU-19: Interoperabilidad Unificada de Metadatos MEFP, CKAN, Lakequery y DataPackage (`UnifiedMetadataInteroperabilityUseCase`)
+## CU-20: Interoperabilidad Unificada de Metadatos MEFP, CKAN, Lakequery y DataPackage (`UnifiedMetadataInteroperabilityUseCase`)
 - **Actor:** Administrador de datos, analista, agente analítico LLM, portal MEFP (`ckanext-mefp`) o DataMesh SDK (`dm.harvest_ckan`).
 - **Entrada:** Dataset o recurso en CKAN, consulta analítica Lakequery, o bundle DataPackage Frictionless / OKF v0.3.
 - **Comportamiento:**
@@ -210,18 +210,18 @@
   4. Garantiza que cualquier dataset registrado o modificado en CKAN sea inmediatamente comprensible por el motor DuckDB de `datamesh-sdk` y consultable analíticamente por `ckanext-lakequery` sin desajustes de esquema ni transformaciones manuales.
 
 
-## CU-20: Ingesta As-Is y Exportación ODKF como Hub (`AsIsIngestUseCase`)
+## CU-21: Ingesta As-Is y Exportación ODKF como Hub (`AsIsIngestUseCase`)
 - **Actor:** Cliente DataMesh, Agente IA, harvester genérico o SDK (`dm.discover_endpoint()`, `dm.get()`, `dm.harvest_ckan()`, `dm.translate()`).
 - **Entrada:** `target` (URL de nodo OKF, `datapackage.json`/`.yaml`/`.yml`, `llms.txt`, `index.md`, dataset CKAN `package_show` o portal con well-known) y `auth_type` opcional.
 - **Comportamiento:**
-  1. **Vía conformante:** consulta `/.well-known/okf.json` (con fallback `/.well-known/datamesh.json`, CU-14) y, según el tipo (`okf`, `git`, `dcat`, `ckan`), delega en el puerto idiomático adecuado.
+  1. **Vía conformante:** consulta `/.well-known/okf.json` (con fallback `/.well-known/datamesh.json`, CU-15) y, según el tipo (`okf`, `git`, `dcat`, `ckan`), delega en el puerto idiomático adecuado.
   2. **Vía as-is (ADR 0013):** si no hay well-known publicado, sondea el manifiesto *tal y como está* mediante `UnifiedMetadataReader` (cadena de parsers de `llms.txt`, `datapackage.json`/`yaml`/`yml`, `index.md` OKF, DCAT, RO-Crate registrables con `RegisterParser`).
   3. **Fallback CKAN:** si el destino parece un package de CKAN (`/api/3/action/package_show`, `/dataset/<id>`), lee el paquete crudo y lo reconstruye a OKF v0.3 con la capa anticorrupción preservando atributos de origen en `_extras.ckan`.
   4. **Elevación a ODKF:** todo manifiesto intermedio (capa Información) se normaliza a un `DataProduct` canónico (capa Conocimiento) validando invariantes OKF v0.3.
   5. **Exportación hub biyectiva:** el `DataProduct` ODKF se exporta, puro en el dominio (`W3C + _extras`), a CKAN/Frictionless DataPackage (`ToCKANDataPackageJSON`, `ToFrictionlessDataPackageJSON`), W3C DCAT JSON-LD (`ToDCATJSON`), STAC y Schema.org mediante `DataMeshTranslateManifest` y `dm.translate()`.
 - **Nota de autoridad:** la lógica de conversión vive exclusivamente en `open-knowledge-format/src/`; los bindings solo aportan adaptadores que implementan los puertos definidos en Go (ADR 0013, ADR 0029, ADR 0033).
 
-## CU-21: Almacenamiento y Resolución de Objetos S3 / MinIO Aistor (`S3StorageUseCase`)
+## CU-22: Almacenamiento y Resolución de Objetos S3 / MinIO Aistor (`S3StorageUseCase`)
 - **Actor:** Usuario final, analista de datos, motor DuckDB (`dm.sql`), o script ETL.
 - **Entrada:** URIs `s3://bucket/key`, `aistor://bucket/key`, prefijos o tríadas `mefp:dataset:recurso`.
 - **Comportamiento:**
@@ -230,7 +230,7 @@
   3. Ejecuta operaciones seguras de almacenamiento: subida (`upload_file`, `put_object`), descarga, streaming, borrado y listado con orden cronológico (`fecha_desc`).
   4. Resuelve y descarga automáticamente recursos `s3://` a la caché temporal local con verificación de integridad para su escaneo directo por DuckDB.
 
-## CU-22: Sincronización y Publicación en Portales CKAN con Metadatos Extendidos (`PublishCKANUseCase`)
+## CU-23: Sincronización y Publicación en Portales CKAN con Metadatos Extendidos (`PublishCKANUseCase`)
 - **Actor:** Publicador de datos, script ETL, pipeline de CI/CD, o CLI (`dm.publish(..., targets=['ckan'])`).
 - **Entrada:** Ruta al paquete Frictionless / OKF v0.3 (`datapackage.json` o `datapackage.yaml`), archivos de datos, URL de CKAN, y token de acceso.
 - **Comportamiento:**
@@ -240,7 +240,7 @@
   4. Preserva y propaga metadatos dimensionales y operativos del MEFP (filas, columnas, fecha_minima, fecha_maxima, frecuencia_actualizacion_dias, resource_family_id, `x-policy` / `_extras.ckan` y Lakequery).
   5. Sube o actualiza los recursos tabulares asociados y DataStore cuando aplique.
 
-## CU-23: CKAN como Catálogo Federado y Reconstrucción Automática OKF en Caché (`CKANCatalogDiscoveryAndResolution`)
+## CU-24: CKAN como Catálogo Federado y Reconstrucción Automática OKF en Caché (`CKANCatalogDiscoveryAndResolution`)
 - **Actor:** Analista de datos, Agente IA, motor SQL (`dm.sql`), o CLI.
 - **Entrada:** Tríada canónica `[catalogo:]dataset:resource`, identificador de dataset en CKAN (`dm.get(dataset)`), o URL directa de recurso en CKAN (`dm.sql("SELECT ... FROM '<url>'")`).
 - **Comportamiento:**
@@ -250,7 +250,7 @@
   4. Almacena el nodo en caché local (`<cache_dir>/nodes/<dataset>/`) para consultas subsecuentes offline de ultra-alta velocidad.
   5. Pre-descarga recursos remotos protegidos con tokens de autenticación inyectados antes de DuckDB, evitando fallos en `read_csv_auto` y garantizando ejecución SQL instantánea.
 
-## CU-24: Handshake de Reconocimiento y Autenticidad Criptográfica Ortogonal (`ServerHandshakeUseCase` & `eddsa-jcs-2022`)
+## CU-25: Handshake de Reconocimiento y Autenticidad Criptográfica Ortogonal (`ServerHandshakeUseCase` & `eddsa-jcs-2022`)
 - **Actor:** Cliente DataMesh, Agente MCP (`datamesh_handshake`), o consumidor de API REST (`POST /api/v1/handshake`).
 - **Entrada:** `did` (`did:github:<usuario>` o `did:key:z6Mk...`), `public_key` (OpenSSH `ssh-ed25519` o hex), `challenge` y `signature` opcionales, y `dataset_policy`.
 - **Comportamiento:**
@@ -259,7 +259,7 @@
   3. Calcula en runtime el eje **`authenticity_status`** (`unsigned`, `self-signed`, `trusted-signer`, `invalid`) de forma estrictamente ortogonal al eje epistémico **`trust_tier`** (`unverified`, `machine-confirmed`, `human-reviewed`).
   4. Computa el perfil de política efectivo (`ComputeEffectivePolicy`) aceptando identidades únicamente por inyección confiable del host o verificación criptográfica (nunca desde JSON autodeclarado no confiable).
 
-## CU-25: Gobernanza Dinámica W3C ODRL 2.2 / DPV y Vistas Virtuales Aseguradas (`GranularPolicyEnforcementUseCase`)
+## CU-26: Gobernanza Dinámica W3C ODRL 2.2 / DPV y Vistas Virtuales Aseguradas (`GranularPolicyEnforcementUseCase`)
 - **Actor:** Motor de consultas DuckDB (`DuckDBQueryEngine`), motor Go (`InMemTabularQueryEngine`), analista o consumidor de datos.
 - **Entrada:** `sql_query`, `table_mapping`, identidad verificada del host y políticas asociadas (`policy` / `policies` en W3C ODRL 2.2 / DPV o `GranularPolicy`).
 - **Comportamiento:**
@@ -268,7 +268,7 @@
   3. Permite consumo analítico únicamente mediante consultas agregadas conformes o contratos parametrizados marcados `odrl:aggregate` (`exec_contract`).
   4. En DuckDB aplica vistas virtuales aseguradas: `EXCLUDE (hidden_columns)`, `REPLACE (sha256(CAST(col AS VARCHAR)) AS col)` y `WHERE <row_filters>`, protegiendo microdatos sin copias físicas en disco.
 
-## CU-26: Extracción Segura de Fragmentos en Recursos Compuestos ZIP (`ZipFragmentResolutionUseCase`)
+## CU-27: Extracción Segura de Fragmentos en Recursos Compuestos ZIP (`ZipFragmentResolutionUseCase`)
 - **Actor:** Analista de datos, motor SQL DuckDB, o pipeline ETL.
 - **Entrada:** URI con fragment identifier RFC 3986 (e.g. `censo_cartografia.zip#scz_manzanas.parquet`) o referencia a recurso ZIP compuesto (`dcat:packageFormat: application/zip`).
 - **Comportamiento:**
@@ -278,7 +278,7 @@
   4. Registra el formato detectado (`parquet`, `csv`, `json`) y vincula el archivo extraído como tabla virtual en DuckDB.
   5. Retorna la referencia física lista para ejecución analítica instantánea.
 
-## CU-27: Consulta Dinámica y Telemetría en Servicios de Datos (`DataServiceQueryUseCase`)
+## CU-28: Consulta Dinámica y Telemetría en Servicios de Datos (`DataServiceQueryUseCase`)
 - **Actor:** Analista de telemetría, sistema SCADA, o consumidor de streaming analítico.
 - **Entrada:** URI o identificador de `dcat:DataService` (e.g. `cndc_despacho_electrico`), parámetros de filtro o sentencia SQL.
 - **Comportamiento:**
@@ -288,7 +288,7 @@
   4. Transmite streams de `RecordBatch` directamente a DuckDB sin serializaciones intermedias en disco.
   5. Si el endpoint remoto no responde o la red se encuentra particionada, conmuta automáticamente a la réplica local o snapshot en caché (`data/snapshot_despacho.parquet`) aplicando la política de expiración TTL.
 
-## CU-28: Sindicación y Co-referencia Multicatálogo (`MultiCatalogSyndicationUseCase`)
+## CU-29: Sindicación y Co-referencia Multicatálogo (`MultiCatalogSyndicationUseCase`)
 - **Actor:** Catálogo federado, nodo de investigación (UDABOL, UMSA, MinSalud), o motor de búsqueda semántica.
 - **Entrada:** Identificador de recurso sindicado, registro `dcat:CatalogRecord`, o consulta con predicado `owl:sameAs`.
 - **Comportamiento:**
@@ -297,7 +297,7 @@
   3. Si el usuario ya descargó el recurso desde un catálogo upstream (e.g. UDABOL), las consultas a catálogos sindicados downstream (e.g. UMSA o MinSalud) reutilizan el blob local verificado sin descargas redundantes.
   4. Preserva y documenta la procedencia de cada catálogo suscriptor en el grafo de linaje de metadatos.
 
-## CU-29: Resolución y Descubrimiento en DNS Soberano P2P (`SovereignDNSResolutionUseCase`)
+## CU-30: Resolución y Descubrimiento en DNS Soberano P2P (`SovereignDNSResolutionUseCase`)
 - **Actor:** Agente de IA, analista con cliente `okf-dig`, o CLI `datamesh`.
 - **Entrada:** Dirección soberana con gramática `<dataset>.<recurso>@<catalogo>` (e.g. `dengue_2024.series_tiempo@udabol_salud`).
 - **Comportamiento:**
@@ -307,7 +307,7 @@
   4. Valida la firma Ed25519 del registro SOA contra la clave pública o lista blanca federada.
   5. Selecciona el transporte óptimo (red de área local mDNS > conexión directa QUIC/TCP > fallback HTTP) y retorna la tabla conectada al runtime.
 
-## CU-30: Ejecución Monitoreada de Scripts y Captura de Linaje en Background con Memoria SQLite (`TrackLineageUseCase` / `RunScriptUseCase`)
+## CU-31: Ejecución Monitoreada de Scripts y Captura de Linaje en Background con Memoria SQLite (`TrackLineageUseCase` / `RunScriptUseCase`)
 - **Actor:** Científico de datos, pipeline de machine learning, agente de IA o CLI `datamesh run`.
 - **Entrada:** Ruta a script ejecutable (`.py`, `.sh`, `.sql`), argumentos opcionales, o función Python decorada con `@dm.track_lineage(target=...)`.
 - **Comportamiento:**
@@ -317,7 +317,7 @@
   4. Persiste el evento operacional y sus relaciones de procedencia (sources, transformations, artifacts) en la base de datos relacional embebida `.datamesh/lineage.db`.
   5. Provee métodos de consulta instantánea (`store.get_lineage_for_target(target)`) para que el agente sintetice manifiestos `datapackage.yaml` y asista la publicación formal hacia catálogos federados sin desfase epistemológico.
 
-## CU-31: Resolución de Correspondencias Semánticas `ValueLabel -> Concept -> SKOS` y Joins Inter-Dataset (`SemanticAlignmentUseCase`)
+## CU-32: Resolución de Correspondencias Semánticas `ValueLabel -> Concept -> SKOS` y Joins Inter-Dataset (`SemanticAlignmentUseCase`)
 - **Actor:** Científico de datos, Agente IA, motor SQL (`DuckDBQueryEngine` / `GoCoreBridge`).
 - **Entrada:** `source_mapping` (`SemanticFieldMapping` con `concept_id`, `rdf_type` y `ValueLabelConceptEntry`), `target_mapping`, y catálogo de conceptos (`ConceptNodeSKOS` con `skos`, `exact_match`, `close_match`, `broader`).
 - **Comportamiento:**
@@ -326,7 +326,7 @@
   3. Empareja determinísticamente los valores de dos datasets heterogéneos ($A$ y $B$) cuando sus conceptos asociados comparten un URI ontológico externo o se referencian mutuamente (`resolve_concept_correspondences`).
   4. Compila un predicado ANSI SQL `CASE ... END = CASE ... END` (`generate_cross_dataset_join_sql`) excluyendo por defecto `skos:closeMatch` (salvo opt-in explícito `allow_close_match=True`) y fallando explícitamente (*fail-fast* `ErrNoExactCorrespondences`) cuando no quedan correspondencias exactas verificadas.
 
-## CU-32: Diferenciación SemVer de Bundles y Atestación Determinista (`DiffBundles` & `AttestComputation`)
+## CU-33: Diferenciación SemVer de Bundles y Atestación Determinista (`DiffBundles` & `AttestComputation`)
 - **Actor:** Pipeline CI/CD, auditor criptográfico, o cliente SDK (`dm.diff_bundles`, `dm.attest_computation`).
 - **Entrada:** Rutas a dos versiones de un bundle (`old_path`, `new_path`) o ruta a un concepto `Attested Computation` junto con SQL/resultados observados.
 - **Comportamiento:**
@@ -335,7 +335,7 @@
 
 ---
 
-## CU-33: Síntesis Markdown-First de Contratos (`datapackage`, `openapi`, `owl-cli`)
+## CU-34: Síntesis Markdown-First de Contratos (`datapackage`, `openapi`, `owl-cli`)
 
 - **Actor:** Agente IA (MCP `datamesh_get_dataproduct` / `datamesh_read_concept_body`) o Desarrollador (`dm.get()`).
 - **Caso de Uso / Servicio:** `ResolveDataProductUseCase` (`synthesize_contract_markdown`, `strip_ojs_blocks`) y `UnifiedMetadataReader.ReadNode` (Go Core).
@@ -345,7 +345,7 @@
 
 ---
 
-## CU-34: Grafo de Conocimiento Universal v2 y Mapa de Contexto Semántico (`datamesh_resolve_context`)
+## CU-35: Grafo de Conocimiento Universal v2 y Mapa de Contexto Semántico (`datamesh_resolve_context`)
 
 - **Actor:** Agente IA (MCP `datamesh_get_knowledge_graph`, `datamesh_resolve_context`).
 - **Caso de Uso / Servicio:** `build_knowledge_graph_v2` y `build_semantic_context_map` (`bindings/python/datamesh/mcp_server.py`).
@@ -355,7 +355,7 @@
 
 ---
 
-## CU-35: Traducción Biyectiva Multi-Estándar `W3C + _extras` (`TranslateUseCase`)
+## CU-36: Traducción Biyectiva Multi-Estándar `W3C + _extras` (`TranslateUseCase`)
 
 - **Actor:** Usuario, pipeline de publicación o Agente IA vía Python (`dm.translate()`), CLI (`datamesh translate`), MCP (`okf_translate_manifest`), C-ABI (`DataMeshTranslateManifest`), TypeScript (`translateManifest`, `translateManifestSync`) o R (`dm_translate`).
 - **Entrada:** Manifiesto o ruta en formato `okf`, `dcat`, `ckan`, `datapackage`, `stac` o `schema-org`, formato destino `to`, formato origen `from_format` (`auto` por defecto) y plugin externo opcional `via`.
@@ -367,7 +367,7 @@
 
 ---
 
-## CU-36: Despacho Multimodal de Contratos (`okf-cli`, `openapi`, `sparql`) bajo Gobernanza ODRL 2.2 / DPV (`InteractUseCase` / `exec_contract`)
+## CU-37: Despacho Multimodal de Contratos (`okf-cli`, `openapi`, `sparql`) bajo Gobernanza ODRL 2.2 / DPV (`InteractUseCase` / `exec_contract`)
 
 - **Actor:** Analista, script de automatización o Agente IA vía Python (`dm.exec_contract()`), CLI (`datamesh exec`), o MCP (`okf_execute_contract`).
 - **Entrada:** `target` (archivo `.md`, bundle o tríada canónica), selector opcional `contract_name` y mapa `params` tipado.
@@ -380,7 +380,7 @@
 
 ---
 
-## CU-37: Indexación y Búsqueda Full-Text + Grafo de Conocimiento vía `SearchPort` (`SearchKnowledgeUseCase` / Typesense / FTS5)
+## CU-38: Indexación y Búsqueda Full-Text + Grafo de Conocimiento vía `SearchPort` (`SearchKnowledgeUseCase` / Typesense / FTS5)
 
 - **Actor:** Analista, portal web o Agente IA vía Go (`SearchKnowledgeUseCase`, `GET/POST /api/search`), Python (`dm.index_documents()`, `dm.index_bundle()`, `dm.search_knowledge()`, `dm.set_search_adapter()`), TypeScript (`TypesenseSearchAdapter`, `InMemSearchAdapter`) o R (`dm_index()`, `dm_search_docs()`).
 - **Entrada:** Colección de `SearchDocument` o directorio de bundle OKF (`law`, `news`, `document`, `dataset`, `concept`, `service`, `cli_tool`), más `SearchQuery` con filtros (`doc_kinds`, `domains`, `allowed_layers`, `facet_by`, `typo_tolerance`).
@@ -388,3 +388,12 @@
   1. Valida cada documento de forma *fail-closed*, rechazando con `L3_INDEXING_PROHIBITED` (`ErrL3IndexingProhibited` / `L3IndexingProhibitedError`) cualquier documento con `access_layer="L3"` (y omitiendo nodos `L3` durante `index_bundle`).
   2. Indexa vía el adaptador configurado (`TypesenseSearchAdapter` REST v1 con NDJSON upsert, `SQLiteFTS5SearchAdapter` BM25 embebido o `InMemSearchAdapter`).
   3. Normaliza tildes/mayúsculas, aplica `allowed_layers=["L0"]` por defecto en consultas públicas y devuelve `SearchResult` con hits ponderados, snippets resaltados y conteos de facetas.
+
+---
+
+## Trazabilidad de Renumeración
+
+Para resolver la duplicación histórica del encabezado `## CU-07:` (`UnifiedClientFacade` y `ManageStorageUseCase`), los casos de uso desde almacenamiento temporal en adelante se renumeraron secuencialmente (`CU-08`–`CU-38`):
+- `CU-08` (`ManageStorageUseCase`): antes `CU-07` (Storage).
+- `CU-09`–`CU-38`: antes `CU-08`–`CU-37` respectivamente (e.g., `CU-14`/`CU-15` corresponden a antiguos `CU-13`/`CU-14` en ADR 0013; `CU-21`/`CU-36` a antiguos `CU-20`/`CU-35` en `ARQUITECTURA.md`; `CU-32`–`CU-35` a antiguos `CU-31`–`CU-34` en `docs/log.md`).
+
